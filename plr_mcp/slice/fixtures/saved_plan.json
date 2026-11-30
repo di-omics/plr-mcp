@@ -1,0 +1,53 @@
+{
+  "fixture": true,
+  "note": "A saved, deterministic plan written by hand for this demo. No LLM or agent wrote it, and it answers only the request below. planner.saved_plan checks the step tools, every citation, every quote, every number shown and every step argument against the retrieved sources before it proposes the plan.",
+  "answers_request": "Can we run the liquid-handling check before today's plates?",
+  "method": {
+    "text": "1 transfer, 8-channel head, 50 uL per well, A1:H1 to A12:H12, fresh tips from tip column 1",
+    "sources": ["DRV-201"],
+    "evidence": {"DRV-201": ["1 transfer", "8-channel head", "50 uL per well", "A1:H1 to A12:H12", "fresh tips from tip column 1"]}
+  },
+  "constraints": [
+    {
+      "text": "run it before any of the day's plates go on the deck",
+      "sources": ["SLK-101"],
+      "evidence": {"SLK-101": ["before any of the day's plates go on the deck"]}
+    },
+    {
+      "text": "tip rack on rail 1, plate on rail 10",
+      "sources": ["DRV-202"],
+      "evidence": {"DRV-202": ["tip rack on rail 1", "plate on rail 10"]}
+    },
+    {
+      "text": "if unsure, do not run it again; put the run on hold",
+      "sources": ["SLK-102"],
+      "evidence": {"SLK-102": ["do not run it again", "put the run on hold"]}
+    }
+  ],
+  "qc": {
+    "text": "independent volume measurement within 5 percent; completion is not a pass; reader booked every morning until 14:00",
+    "sources": ["DRV-201", "SLK-103"],
+    "evidence": {"DRV-201": ["independent volume measurement within 5 percent", "is not a pass"], "SLK-103": ["booked every morning until 14:00"]}
+  },
+  "steps": [
+    {
+      "tool": "plr_setup_deck",
+      "arguments": {"tip_rail": 1, "plate_rail": 10},
+      "why": "build the simulated deck in the check layout",
+      "sources": ["DRV-202"]
+    },
+    {
+      "tool": "plr_deck_state",
+      "arguments": {},
+      "why": "confirm the tip rack and the plate are on the deck",
+      "sources": ["DRV-202"]
+    },
+    {
+      "tool": "plr_transfer",
+      "arguments": {"source": "A1:H1", "dest": "A12:H12", "volume": 50, "tips": "A1:H1"},
+      "why": "the check transfer",
+      "sources": ["DRV-201"],
+      "takes_action_id": true
+    }
+  ]
+}

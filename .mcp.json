@@ -4,7 +4,8 @@
       "type": "stdio",
       "command": "plr-mcp",
       "env": {
-        "PLR_MCP_BACKEND": "chatterbox"
+        "PLR_MCP_BACKEND": "chatterbox",
+        "PLR_MCP_RUN_DIR": "runs/agent"
       }
     }
   }

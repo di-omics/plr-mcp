@@ -8,3 +8,5 @@ venv/
 .env
 .DS_Store
 .pytest_cache/
+runs/
+uv.lock

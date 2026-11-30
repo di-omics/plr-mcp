@@ -13,9 +13,18 @@ Verified against PyLabRobot 0.2.1.
 
 from __future__ import annotations
 
-from typing import Any, List, Optional
+import contextvars
+import functools
+from typing import Any, Awaitable, List, Optional
 
 from pylabrobot.resources import Coordinate
+
+# The device-record entry of the command being sent in this task, so the
+# backend hook (Lab._watch_backend) can mark it "sent".
+_SENDING: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "plr_mcp_sending", default=None
+)
+_BACKEND_OPS = ("pick_up_tips", "aspirate", "dispense", "drop_tips")
 
 
 class LabNotReady(RuntimeError):
@@ -109,6 +118,14 @@ class Lab:
         self._homed: bool = False
         self._star_reported_initialized: Optional[bool] = None
 
+        # Device record: every liquid-handling command this adapter asked
+        # PyLabRobot for in this process, tagged with the caller's action_id.
+        # "not_sent" until the backend method is entered (PyLabRobot checks
+        # tips and wells first, and a command it refuses stays "not_sent"),
+        # then "sent", then "acknowledged" when the call returns. It lives in
+        # memory only, so a restarted server starts with it empty.
+        self.device_log: List[dict] = []
+
     # ------------------------------------------------------------------ deck
 
     def _require_lh(self):
@@ -150,6 +167,49 @@ class Lab:
 
     def _broadcast(self, volume: float, n: int) -> List[float]:
         return [float(volume)] * n
+
+    async def _send(
+        self, op: str, call: Awaitable[Any], action_id: Optional[str], **detail: Any
+    ) -> Any:
+        """Await 1 PyLabRobot command and log it in the device record."""
+        entry = {
+            "n": len(self.device_log) + 1,
+            "op": op,
+            "action_id": action_id,
+            "state": "not_sent",
+            **detail,
+        }
+        self.device_log.append(entry)
+        token = _SENDING.set(entry)
+        try:
+            result = await call
+        finally:
+            _SENDING.reset(token)
+        if entry["state"] == "sent":
+            entry["state"] = "acknowledged"
+        return result
+
+    @staticmethod
+    def _watch_backend(backend: Any) -> None:
+        """Mark the current device-record entry "sent" when PyLabRobot hands a
+        command to the backend, after its own checks have passed."""
+        for op in _BACKEND_OPS:
+            inner = getattr(backend, op, None)
+            if inner is None:
+                continue
+
+            @functools.wraps(inner)  # PyLabRobot reads the backend method's signature
+            async def entered(*args: Any, _inner: Any = inner, **kwargs: Any) -> Any:
+                entry = _SENDING.get()
+                if entry is not None:
+                    entry["state"] = "sent"
+                return await _inner(*args, **kwargs)
+
+            setattr(backend, op, entered)
+
+    def device_record(self, action_id: str) -> List[dict]:
+        """Commands this adapter sent for 1 action_id in this process."""
+        return [dict(e) for e in self.device_log if e["action_id"] == action_id]
 
     def _make_lh(self):
         """Return (liquid_handler_backend, deck, load_liquid_handler_labware).
@@ -338,7 +398,9 @@ class Lab:
             self._plate_def = plate
 
         if self.backend == "ot2" and not self.host:
-            raise ValueError("ot2 backend needs a host; pass host=<robot IP> to setup_deck")
+            raise ValueError(
+                "ot2 backend needs a host; start the server with PLR_MCP_OT2_HOST=<robot IP>"
+            )
 
         # Release any link a previous call left open before building a new one,
         # so we never hold the USB with two drivers.
@@ -366,6 +428,7 @@ class Lab:
                 ],
             }
 
+        self._watch_backend(lh_backend)
         self.lh = LiquidHandler(backend=lh_backend, deck=deck)
 
         notes: List[str] = []
@@ -480,12 +543,12 @@ class Lab:
 
     # -------------------------------------------------------- liquid handling
 
-    async def pick_up_tips(self, wells: str) -> dict:
+    async def pick_up_tips(self, wells: str, action_id: Optional[str] = None) -> dict:
         self._require_lh()
         self._require_plate()
         self._require_homed()
         spots = self.tips[wells]
-        await self.lh.pick_up_tips(spots)
+        await self._send("pick_up_tips", self.lh.pick_up_tips(spots), action_id, wells=wells)
         return {
             "ok": True,
             "action": "pick_up_tips",
@@ -494,12 +557,12 @@ class Lab:
             "simulated": self.simulate,
         }
 
-    async def drop_tips(self, wells: str) -> dict:
+    async def drop_tips(self, wells: str, action_id: Optional[str] = None) -> dict:
         self._require_lh()
         self._require_plate()
         self._require_homed()
         spots = self.tips[wells]
-        await self.lh.drop_tips(spots)
+        await self._send("drop_tips", self.lh.drop_tips(spots), action_id, wells=wells)
         return {
             "ok": True,
             "action": "drop_tips",
@@ -508,12 +571,18 @@ class Lab:
             "simulated": self.simulate,
         }
 
-    async def aspirate(self, wells: str, volume: float) -> dict:
+    async def aspirate(self, wells: str, volume: float, action_id: Optional[str] = None) -> dict:
         self._require_lh()
         self._require_plate()
         self._require_homed()
         targets = self.plate[wells]
-        await self.lh.aspirate(targets, vols=self._broadcast(volume, len(targets)))
+        await self._send(
+            "aspirate",
+            self.lh.aspirate(targets, vols=self._broadcast(volume, len(targets))),
+            action_id,
+            wells=wells,
+            volume_ul=volume,
+        )
         return {
             "ok": True,
             "action": "aspirate",
@@ -523,12 +592,18 @@ class Lab:
             "simulated": self.simulate,
         }
 
-    async def dispense(self, wells: str, volume: float) -> dict:
+    async def dispense(self, wells: str, volume: float, action_id: Optional[str] = None) -> dict:
         self._require_lh()
         self._require_plate()
         self._require_homed()
         targets = self.plate[wells]
-        await self.lh.dispense(targets, vols=self._broadcast(volume, len(targets)))
+        await self._send(
+            "dispense",
+            self.lh.dispense(targets, vols=self._broadcast(volume, len(targets))),
+            action_id,
+            wells=wells,
+            volume_ul=volume,
+        )
         return {
             "ok": True,
             "action": "dispense",
@@ -539,7 +614,12 @@ class Lab:
         }
 
     async def transfer(
-        self, source: str, dest: str, volume: float, tips: Optional[str] = None
+        self,
+        source: str,
+        dest: str,
+        volume: float,
+        tips: Optional[str] = None,
+        action_id: Optional[str] = None,
     ) -> dict:
         """One head pass: pick up tips, aspirate source, dispense dest, drop tips.
 
@@ -564,10 +644,14 @@ class Lab:
         tip_spots = self.tips[tip_spec]
         vols = self._broadcast(volume, n)
 
-        await self.lh.pick_up_tips(tip_spots)
-        await self.lh.aspirate(src, vols=vols)
-        await self.lh.dispense(dst, vols=vols)
-        await self.lh.drop_tips(tip_spots)
+        aid = action_id
+        v = float(volume)
+        await self._send("pick_up_tips", self.lh.pick_up_tips(tip_spots), aid, wells=tip_spec)
+        await self._send(
+            "aspirate", self.lh.aspirate(src, vols=vols), aid, wells=source, volume_ul=v
+        )
+        await self._send("dispense", self.lh.dispense(dst, vols=vols), aid, wells=dest, volume_ul=v)
+        await self._send("drop_tips", self.lh.drop_tips(tip_spots), aid, wells=tip_spec)
         return {
             "ok": True,
             "action": "transfer",

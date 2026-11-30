@@ -32,7 +32,9 @@ home. You cannot aspirate on an un-homed instrument through this server.
    PLR_MCP_BACKEND=star plr-mcp
    ```
 
-   (or override per call with `setup_deck(backend="star")`).
+   The backend is fixed when the server starts. A `setup_deck` call can name
+   only that backend or `chatterbox`, so a tool call cannot switch a
+   simulation server onto the STAR.
 
 ## The ladder
 

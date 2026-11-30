@@ -2,7 +2,7 @@
 
 Each tool in ``server.py`` annotates its return with one of these ``TypedDict``s
 so the FastMCP layer emits a JSON ``outputSchema`` and returns
-``structuredContent`` (both require mcp>=1.9). Clients can then parse tool
+``structuredContent`` (both require mcp>=1.10). Clients can then parse tool
 results against a named schema instead of an opaque object.
 
 Two rules keep structured output valid, and BOTH matter:
@@ -27,6 +27,14 @@ admits null.
 Every result carries ``simulated``: True means the numbers came from a
 chatterbox backend with no instrument attached, False means real hardware. Never
 treat a ``simulated: True`` reading as a measurement.
+
+The results of state-changing tools also declare ``action_id``, ``replayed``
+and ``record_seqs``. They are filled only when the server writes a run record
+(PLR_MCP_RUN_DIR is set): the action_id the call was recorded under, whether
+the result was replayed from the record instead of executed, and the seq
+numbers of its intent and outcome lines. The liquid-handling results also
+declare ``recorded_by`` (the run, session and time of the recorded outcome),
+filled only on a replay. Without a run record all of these stay null.
 """
 
 from __future__ import annotations
@@ -49,6 +57,10 @@ class LiquidHandlingResult(TypedDict, total=False):
     volume_ul: Optional[float]
     channels: Optional[int]
     simulated: Optional[bool]
+    action_id: Optional[str]
+    replayed: Optional[bool]
+    record_seqs: Optional[List[int]]
+    recorded_by: Optional[Dict[str, Any]]
 
 
 class TransferResult(TypedDict, total=False):
@@ -61,6 +73,10 @@ class TransferResult(TypedDict, total=False):
     volume_ul: Optional[float]
     channels: Optional[int]
     simulated: Optional[bool]
+    action_id: Optional[str]
+    replayed: Optional[bool]
+    record_seqs: Optional[List[int]]
+    recorded_by: Optional[Dict[str, Any]]
 
 
 class LabwareSlot(TypedDict, total=False):
@@ -88,6 +104,9 @@ class SetupDeckResult(TypedDict, total=False):
     labware: Optional[LabwareInfo]
     instrument_reported_initialized: Optional[bool]
     notes: Optional[List[str]]
+    action_id: Optional[str]
+    replayed: Optional[bool]
+    record_seqs: Optional[List[int]]
 
 
 class ConnectCheckResult(TypedDict, total=False):
@@ -138,6 +157,9 @@ class ThermocyclerResult(TypedDict, total=False):
     action: Optional[str]
     simulated: Optional[bool]
     block_temperature_c: Any
+    action_id: Optional[str]
+    replayed: Optional[bool]
+    record_seqs: Optional[List[int]]
 
 
 class HeaterShakerResult(TypedDict, total=False):
@@ -147,6 +169,9 @@ class HeaterShakerResult(TypedDict, total=False):
     action: Optional[str]
     simulated: Optional[bool]
     temperature_c: Any
+    action_id: Optional[str]
+    replayed: Optional[bool]
+    record_seqs: Optional[List[int]]
 
 
 class AnalysisPipelineResult(TypedDict, total=False):
@@ -160,6 +185,9 @@ class AnalysisPipelineResult(TypedDict, total=False):
     optional_hooks: Optional[List[str]]
     external_tools: Optional[List[str]]
     note: Optional[str]
+    action_id: Optional[str]
+    replayed: Optional[bool]
+    record_seqs: Optional[List[int]]
 
 
 class PcrEnrichmentRound1Result(TypedDict, total=False):
@@ -177,4 +205,52 @@ class PcrEnrichmentRound1Result(TypedDict, total=False):
     executed: Optional[List[str]]
     source: Optional[str]
     destination: Optional[str]
+    notes: Optional[List[str]]
+    action_id: Optional[str]
+    replayed: Optional[bool]
+    record_seqs: Optional[List[int]]
+
+
+class RunLogResult(TypedDict, total=False):
+    """run_log: the run record lines and whether the hash chain verifies."""
+
+    ok: Optional[bool]
+    recording: Optional[bool]
+    path: Optional[str]
+    run_id: Optional[str]
+    session: Optional[str]
+    count: Optional[int]
+    lines: Optional[List[Dict[str, Any]]]
+    chain_ok: Optional[bool]
+    first_break_seq: Optional[int]
+    first_break_line: Optional[int]
+    break_reason: Optional[str]
+    torn_lines: Optional[List[int]]
+    hold: Optional[bool]
+    held_by: Optional[List[str]]
+    simulated: Optional[bool]
+    notes: Optional[List[str]]
+
+
+class ActionStatusResult(TypedDict, total=False):
+    """action_status: what the run record and the adapter hold for 1 action_id."""
+
+    ok: Optional[bool]
+    recording: Optional[bool]
+    action_id: Optional[str]
+    state: Optional[str]
+    executed: Optional[str]
+    may_run: Optional[bool]
+    hold: Optional[bool]
+    held_by: Optional[List[str]]
+    chain_ok: Optional[bool]
+    possible_executions: Optional[int]
+    intent_seqs: Optional[List[Any]]
+    outcome_seqs: Optional[List[Any]]
+    tool: Optional[str]
+    arguments: Optional[Dict[str, Any]]
+    result: Any
+    recorded_by: Optional[Dict[str, Any]]
+    device_record: Optional[List[Dict[str, Any]]]
+    simulated: Optional[bool]
     notes: Optional[List[str]]

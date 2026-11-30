@@ -23,13 +23,50 @@ read the safety rules before doing anything on a non-`chatterbox` backend.
    opening another. Don't spawn a second process against the same instrument.
 6. Tool annotations encode this: `readOnlyHint` tools are safe probes;
    `destructiveHint` tools can move hardware. Respect them.
+7. **The backend is fixed when the server starts.** `plr_setup_deck` (and the
+   `backend` argument of `plr_run_pcr_enrichment_round1`) accepts only the
+   server's own `PLR_MCP_BACKEND` or `chatterbox`; anything else is refused
+   and nothing connects. On `ot2`, `host` must equal `PLR_MCP_OT2_HOST`. Do
+   not try to reach hardware through a tool argument.
+8. **Give every liquid-handling call an `action_id` and never retry an
+   uncertain one.** If a call to `plr_transfer`, `plr_aspirate`,
+   `plr_dispense`, `plr_pick_up_tips` or `plr_drop_tips` gets no reply, keep its
+   `action_id` and call `plr_action_status`. `completed`: calling again with
+   the same `action_id` replays the recorded result (`replayed: true`) and
+   moves nothing. `uncertain` (an intent line with no outcome line): the call
+   may have dispensed, or it may still be running in another server process;
+   ask `plr_action_status` again. With a run record (which `.mcp.json` turns
+   on) the server refuses to run it again, and while it stays uncertain the
+   whole run directory is on hold: every state-changing call is refused,
+   whatever its `action_id` (only a completed `action_id` still replays). A
+   call that failed with `executed: maybe` (commands reached the backend, for
+   example tips picked up before an aspirate failed) holds it the same way;
+   one PyLabRobot refused before the backend (`executed: no`) does not. Stop
+   and ask a person to check the plate. Never send the same
+   move under a new `action_id` to get around the refusal. A broken hash
+   chain (`plr_run_log` `chain_ok: false`, which includes a last line that is
+   not JSON) holds the run the same way. No tool clears a hold. After the
+   check, a person moves the run directory aside (with `.mcp.json`,
+   `runs/agent/`) or points `PLR_MCP_RUN_DIR` at a new folder, then restarts
+   the server (reconnect it from `/mcp`, or start a new session); you cannot
+   do this yourself. The new record knows none of the old action IDs, so never
+   re-send an ID from the old record: it would run again. Action IDs are
+   shared by every session on the same run directory (with `.mcp.json`, every
+   session started from the repo root), so make each one unique to 1 move on 1
+   plate, for example `2026-11-21.checkplate.transfer-1`; a reused ID replays
+   the old result (`replayed: true`, `recorded_by` names the session) and
+   moves nothing.
 
 ## How Claude Code connects
 
 This repo ships `.mcp.json`, so opening it in Claude Code prompts you to enable
 the **`plr`** server (approve once; check `/mcp` or `claude mcp list`). Tools
 then appear prefixed **`plr_`** (e.g. `plr_aspirate`). `.mcp.json` pins
-`PLR_MCP_BACKEND=chatterbox`, so the server starts in simulation. Requires
+`PLR_MCP_BACKEND=chatterbox`, so the server starts in simulation, and sets
+`PLR_MCP_RUN_DIR=runs/agent` (relative to the directory the server starts in),
+so state-changing calls are written to a git-ignored run record shared by
+every session started from the repo root (rule 8 says how a person unblocks
+it after a hold). Requires
 `pip install -e .` so the `plr-mcp` console script is on PATH.
 
 ## Tools
@@ -39,6 +76,14 @@ Probes -- read-only, safe to repeat:
 - `plr_connect_check` -- zero-motion pre-flight against a real instrument.
 - `plr_deck_state` -- what's on the deck.
 - `plr_read_plate` -- absorbance / fluorescence / luminescence.
+- `plr_run_log` -- the run record lines (or the last N), whether the hash
+  chain verifies and where it first breaks, and `hold` / `held_by`.
+- `plr_action_status` -- what the record holds for 1 `action_id`: `not_seen`,
+  `completed`, `failed` or `uncertain`, plus `hold`, `held_by`, `may_run`,
+  `chain_ok`, `recorded_by` (the session of its last outcome line, the same
+  one a replay names), and the commands this server process's adapter handled
+  for it (`device_record`: `not_sent`, `sent` or `acknowledged`; empty after a
+  restart).
 
 Motion -- destructive on real hardware:
 
@@ -46,7 +91,11 @@ Motion -- destructive on real hardware:
   STAR. **Call this first.**
 - `plr_pick_up_tips`, `plr_drop_tips`, `plr_aspirate`, `plr_dispense`,
   `plr_transfer` -- liquid handling (well ranges like `A1`, `A1:H1`, `A1:D1`).
+  Each takes an optional `action_id` (see safety rule 8); with a run record,
+  results carry `action_id`, `replayed` and `record_seqs`, and a replay also
+  `recorded_by`.
 - `plr_thermocycler`, `plr_heater_shaker` -- block/lid and temp/shake control.
+  Their `status` action only reads: it writes no record line and works on hold.
 - `plr_run_pcr_enrichment_round1` -- runs the operator's **validated** starlab PCR1 script
   (not a reimplementation); `star` needs `confirm=true`.
 
@@ -71,6 +120,13 @@ liquid-handling steps with a person watching. For PCR1: `mode='deck'`
 - `plr_mcp/server.py` -- thin FastMCP layer: one tool per `Lab` method, with
   name, annotations, input constraints, and a typed return. No hardware logic.
 - `plr_mcp/schemas.py` -- `TypedDict` output shapes (the tools' `outputSchema`).
+- `plr_mcp/runlog.py` -- the append-only, hash-chained run record
+  (`PLR_MCP_RUN_DIR/run_record.jsonl`) and the `action_id` rules. In
+  `server.py`, every state-changing tool runs through `_recorded`, which writes
+  the intent line, runs the call, and writes the outcome line.
+- `plr_mcp/slice/` -- the runnable slice (`uv run plr-mcp-slice`): fictional
+  fixtures, a keyword retriever, a saved deterministic plan (no LLM), and a
+  runner that drives this server over stdio. See the README.
 - `plr_mcp/protocols.py` -- wrappers that import & run validated starlab scripts.
 - `plr_mcp/analysis.py` -- pipeline-script generator (pure string templating).
 
@@ -86,6 +142,11 @@ liquid-handling steps with a person watching. For PCR1: `mode='deck'`
 - **Adding a tool = four edits:** a `Lab` method (real work) -> a thin
   `server.py` tool (name + annotations + typed return) -> a `schemas.py` result
   TypedDict -> a `tests/test_lab.py` test on `chatterbox`.
+  A state-changing tool also runs through `_recorded`, and its result
+  TypedDict declares `action_id`, `replayed` and `record_seqs`.
+- **stdout is the MCP channel.** `main()` keeps the original stdout for the
+  transport and points file descriptor 1 and `sys.stdout` at stderr, so a
+  `print` anywhere lands on stderr. Keep it that way.
 - Keep tool descriptions and `Field(description=...)` accurate; agents rely on
   them.
 
@@ -106,7 +167,7 @@ CI runs ruff + mypy + pytest on Python 3.10-3.13.
 
 - Don't reimplement a validated protocol -- import and call the operator's script
   (see `protocols.py`).
-- Don't widen the `mcp` (`>=1.9,<2`) or `pylabrobot` (`>=0.2.1,<0.3`) pins
+- Don't widen the `mcp` (`>=1.22,<2`) or `pylabrobot` (`>=0.2.1,<0.3`) pins
   without re-validating; the zero-motion connect depends on PyLabRobot internals.
 - Don't call real-hardware backends from tests or CI.
 - Don't set `confirm=true` or `home=true` on the operator's behalf.

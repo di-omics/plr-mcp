@@ -48,6 +48,7 @@ the run succeeds.
 
 ```bash
 plr-mcp                          # stdio transport, chatterbox simulation
+PLR_MCP_RUN_DIR=runs/me plr-mcp  # same, and write a run record (see below)
 PLR_MCP_BACKEND=star plr-mcp     # target a real liquid handler instead
 ```
 
@@ -63,7 +64,7 @@ server is loaded next to others.
 | Tool            | What it does |
 |-----------------|--------------|
 | `plr_connect_check` | Zero-motion hardware pre-flight: open the link to a real instrument, read its identity, close. Does not move the arm. See the [hardware bring-up guide](docs/hardware-bringup.md). |
-| `plr_setup_deck`    | Build the liquid handler for the chosen backend and, for the liquid handler family, place a tip rack and a 96-well plate. Call this first. `home=true` homes a real STAR (motion; deck must be clear). |
+| `plr_setup_deck`    | Build the liquid handler for the server's backend and, for the liquid handler family, place a tip rack and a 96-well plate. Call this first. `home=true` homes a real STAR (motion; deck must be clear). |
 | `plr_deck_state`    | List the resources on the deck and the run mode. |
 | `plr_pick_up_tips`  | Pick up tips from the tip rack for a well range (for example `A1:H1`). |
 | `plr_drop_tips`     | Return tips to the rack. |
@@ -74,10 +75,208 @@ server is loaded next to others.
 | `plr_thermocycler`  | Set block or lid temperature, open or close the lid, deactivate, status. |
 | `plr_heater_shaker` | Set temperature, shake, stop, deactivate, status. |
 | `plr_generate_analysis_pipeline` | Generate a tool-agnostic, UMI-aware single-cell RNA-seq workflow with runtime-configured hooks for optional demultiplexing, UMI preprocessing, alignment, counting, and downstream analysis. Hook implementations are not bundled. |
-| `plr_run_pcr_enrichment_round1` | Run a validated PCR enrichment round 1 master-mix protocol by importing and executing the operator's existing starlab script (not a reimplementation). `chatterbox` dry-runs; `star` requires `confirm=true` (human-gated). See below. |
+| `plr_run_pcr_enrichment_round1` | Run a validated PCR enrichment round 1 master-mix protocol by importing and executing the operator's existing starlab script (not a reimplementation). `chatterbox` dry-runs; `star` requires a server started with `PLR_MCP_BACKEND=star` and `confirm=true` (human-gated). See below. |
+| `plr_run_log`       | Read the run record: its lines (or the last N), whether the hash chain verifies, and where it first breaks. Read-only. |
+| `plr_action_status` | What the run record holds for 1 `action_id` (`not_seen`, `completed`, `failed`, or `uncertain`), plus the commands the adapter in this server process handled for it (`not_sent`, `sent`, `acknowledged`). Read-only. |
 
 Well ranges use PyLabRobot syntax: a single well `A1`, a column `A1:H1`, or a
 partial column `A1:D1`.
+
+### Run record and action IDs
+
+Set `PLR_MCP_RUN_DIR` to a folder and every state-changing tool call that runs
+writes 2 lines to `run_record.jsonl` there: an intent line before anything
+executes and an outcome line after. Each line holds `seq`, `time` (UTC),
+`run_id`, `session`, `action_id`, `tool`, `arguments`, `phase` (`intent` or
+`outcome`), `status` (`started`, `completed`, `failed`), `executed` (`no`,
+`yes`, `maybe`), a short `result`, `simulated`, `backend`, `versions`
+(plr-mcp and PyLabRobot), `prev_hash`, and `hash` (sha256 over the line's
+canonical JSON without `hash`). Every line is fsynced before the tool goes on
+(on macOS with `F_FULLFSYNC`, which also flushes the drive's cache). A line
+that is not JSON (cut short by a crash, or edited) is skipped when the record
+is read, so reading never breaks. It passes the chain check only when the next
+line seals it: a server that was still running its own action writes that
+action's outcome line after the fragment, with the fragment's sha256 in its
+`sealed` field. Any other such line breaks the chain, including one at the
+end: a crash fragment and an edited last line (1 changed byte is enough) look
+the same, and the record cannot show what the line said, so the run is held,
+after a real crash too, until a person looks. `PLR_MCP_RUN_ID` names the run;
+without it the server makes one up. The thermocycler and heater-shaker
+`status` actions only read, so they write no line. When `PLR_MCP_RUN_DIR` is
+not set, nothing is written and the tools run as before: their text results
+are the same, and the structured results of state-changing tools also carry
+`action_id`, `replayed` and `record_seqs` (and, for the liquid-handling tools,
+`recorded_by`) as null.
+
+The 5 liquid-handling tools (`plr_transfer`, `plr_aspirate`, `plr_dispense`,
+`plr_pick_up_tips`, `plr_drop_tips`) take an optional `action_id`. With a run
+record:
+
+- an `action_id` that already completed is not run again; the recorded result
+  comes back with `replayed: true` and `recorded_by` (the run, session and time
+  of the recorded outcome);
+- an `action_id` with an intent line and no outcome line is refused: the
+  earlier attempt is still running in another server process, or it may have
+  dispensed, so the run should be held for a person;
+- an `action_id` whose outcome is `failed` with `executed: no` may run again;
+- reusing an `action_id` for a different call is refused;
+- a call without an `action_id` is recorded under a generated one.
+
+On a failure, `executed` comes from the adapter's device record: `no` when no
+command reached the backend (PyLabRobot refused it first, for example a
+channel with no tip), `maybe` when one did (for example the tips were picked
+up and then the aspirate failed).
+
+The run directory is on hold while any liquid-handling action in the record
+has an intent line and no outcome line (and is not running in this server),
+or failed with `executed` `maybe` or `yes`. On hold, every state-changing call
+is refused, whatever its `action_id`, so the same move cannot be sent again
+under a new ID; a completed `action_id` still replays, and the read-only tools
+(and the thermocycler and heater-shaker `status` actions) still work. The same
+happens when the hash chain does not verify: an edited record no longer proves
+that each action ran at most once, so the server fails closed. `plr_run_log`
+and `plr_action_status` report `hold` and `held_by`, and the refusal names the
+run directory. There is no tool to clear a hold yet. After a person checks the
+plate, they move the run directory aside (or point `PLR_MCP_RUN_DIR` at a new
+folder) and restart the server (in Claude Code, reconnect it from `/mcp` or
+start a new session). The new record knows none of the old action IDs, so an
+ID re-sent there runs again: never re-send an ID from the old record.
+
+These rules read the record under a file lock (POSIX `flock`), so they hold
+across a server restart and when 2 calls with the same `action_id` arrive
+close together. Action IDs are shared by every session and restart on the
+same run directory, so an ID must be unique to 1 move on 1 plate: reusing
+yesterday's ID replays yesterday's result and moves nothing. A call that is
+replayed or refused writes no line, so the record shows how many attempts of
+an action may have executed (at most 1). The chain catches edited, removed,
+reordered or inserted lines, and lines made unreadable anywhere, but not whole
+lines removed from the end, nor a record rewritten from some line to the end
+with freshly computed hashes: the hashes use no secret key, and nothing outside
+the run folder anchors the last line. Removing the last line of a held action
+lifts its hold. The record is as durable as the operating system's full fsync
+makes it.
+
+`PLR_MCP_SIM_FAULT` is a simulation-only fault for demos and tests:
+`lose_ack_after_execute` exits the server right after the first
+liquid-handling tool call has run, with no outcome line and no reply;
+`lose_ack_after_record` writes the outcome line first. Both act on the run
+record. The server refuses to start with it on any backend other than
+`chatterbox`, or without `PLR_MCP_RUN_DIR`.
+
+## Runnable slice: from a request to a run record
+
+1 command runs a scientist's request end to end on the chatterbox backend:
+
+```bash
+uv run plr-mcp-slice
+```
+
+It needs [uv](https://docs.astral.sh/uv/); the first run installs the package
+and its dependencies into `.venv`. It writes into a fresh
+`runs/slice-<UTC time>/` (git-ignored; each invocation creates its own, adding
+`-2` and so on when 2 start in the same second) and exits 0 when both cases
+behave as designed. The transcript wraps to the terminal width, from 60 to 100
+columns; each case is about 60 lines at 80 or 100 columns.
+
+The request "Can we run the liquid-handling check before today's plates?"
+goes through:
+
+1. **Context.** A keyword retriever (`plr_mcp/slice/retriever.py`) picks the
+   fictional Slack and Drive excerpts that match the request and prints each in
+   full with its source ID and date, marked FIXTURE.
+2. **Readiness.** Over MCP, `plr_connect_check` reports the adapter's backend,
+   channel count and simulated flag, with the adapter's note. On chatterbox
+   that is the adapter's configured state, not a probe of an instrument.
+   `plr_run_log` shows the record is on and empty; a case starts only on a
+   record that is empty at this check (a check, not a lock). After setup, the
+   transfer is sent only if `plr_deck_state` lists the tip rack and plate on
+   the adapter's deck and the `plr_setup_deck` result puts them on rails 1
+   and 10.
+3. **Plan.** `plr_mcp.slice.planner.saved_plan` is a SAVED DETERMINISTIC PLAN
+   with no LLM: a plan written by hand, checked against the retrieved sources
+   and against readiness, then printed with the source ID for the method and
+   for each constraint before anything runs. Its steps must be
+   `plr_setup_deck`, `plr_deck_state` and `plr_transfer`, which the runner
+   calls. The method, each constraint and the QC rule must cite exactly the
+   sources their quotes come from; each quote must appear word for word, on
+   word boundaries, in that source and in the text the scientist sees, and
+   every number in that text must sit inside a quote. Every argument a step
+   sends to a tool must appear in a source that step cites (`50 uL per well`,
+   `A12:H12`, `tip column 1` for a full column only, `plate on rail 10`), and
+   the method text must name each transfer argument the same way; an argument
+   with no such check is refused. Words outside the quotes are not checked.
+4. **MCP call.** The mcp SDK client starts the `plr-mcp` server over stdio with
+   `PLR_MCP_BACKEND=chatterbox` and a run directory, and calls
+   `plr_setup_deck`, `plr_deck_state`, and `plr_transfer` with an `action_id`.
+5. **Adapter.** `Lab` drives PyLabRobot's chatterbox backend and logs each
+   command in its device record: `sent` when it reaches the backend,
+   `acknowledged` when the call returns, and `not_sent` when PyLabRobot
+   refused it first.
+6. **Run record.** The server writes `run_record.jsonl`; the client writes
+   `run_summary.json` next to it (request, sources, plan, steps with
+   acknowledged `yes`/`no`/`unknown` and record seq numbers, command completion,
+   QC, final status, hold reason). Each server's stderr, which holds the
+   simulator's printout, is kept as `server_N.stderr.log`.
+
+The 2 cases use the same tool and adapter:
+
+- **success**: the transfer is acknowledged and recorded. Command completion
+  is kept apart from volume QC, and QC stays pending because nothing measured
+  the volume. Final status: `COMPLETED_QC_PENDING`.
+- **interrupted**: `PLR_MCP_SIM_FAULT=lose_ack_after_execute` makes the server
+  exit right after the simulated transfer, with no reply. The client keeps the
+  `action_id`, starts a fresh server on the same run directory, and asks
+  `plr_action_status` and `plr_run_log`. The record has an intent line and no
+  outcome line, and the restarted adapter has no record of the command, so the
+  run goes ON HOLD with the reason. Replaying the same `action_id` is refused,
+  and the record shows 1 intent line and no second execution.
+
+The client sends that replay check only when the record says the server will
+replay it (completed) or refuse it (it may have run). If the record has no
+line for the `action_id`, the transfer never started: the case stops, says
+nothing ran, and sends nothing. When the server answers a transfer with an
+error, the client asks `plr_action_status` before it says what happened: with
+`executed: no` nothing ran and the case stops; with `executed: maybe` commands
+reached the instrument and the case goes on hold.
+
+Flags: `--case success|interrupted|both`, `--run-dir DIR` (the folder that
+holds the case folders; a relative path is taken from the folder that holds
+`runs/`, the repository root in a checkout), and `--fault
+lose_ack_after_record` for the interrupted case where the record alone is
+enough to recover. Running the command again on the same folder does not
+dispense: it finds each earlier run, checks it against the record over MCP,
+and stops. A case folder that holds a run record but no `run_summary.json`
+(for example a copied folder) is not started either: the runner stops before
+any state-changing call, exits 1, and the server's hold would refuse a new
+`action_id` on a held record anyway. A `--run-dir` that is itself a case
+folder, or inside one, is refused (exit 2). Once the run has started, Ctrl-C
+prints 1 line and exits 130.
+
+```bash
+uv run plr-mcp-slice --case interrupted --run-dir runs/slice-<UTC time>
+```
+
+What is live, what is a fixture, what is proposed:
+
+| Part | Status |
+|------|--------|
+| MCP stdio session, tool calls, the server process and its restart | live |
+| Instrument adapter (`Lab`) on PyLabRobot's chatterbox backend | live, simulated (no instrument) |
+| Readiness from `plr_connect_check` | live, simulated: on chatterbox it is the adapter's configured state (8 channels), not a probe |
+| Deck check from `plr_deck_state` after setup | live, simulated (the adapter's deck) |
+| Run record, hash chain, `action_id` rules, hold and refusal | live |
+| Lost acknowledgement | simulated fault (`PLR_MCP_SIM_FAULT`) |
+| The request text, the Slack excerpts (`SLK-...`), the Drive excerpts (`DRV-...`) | fixtures, fictional |
+| The plan | fixture: a saved plan written by hand, checked by code |
+| Retriever | live code, searching only the fixtures |
+| An LLM planner or agent that writes the plan | proposed |
+| Real Slack and Drive connectors | proposed |
+| A scientist's approval step before execution | proposed (in the demo, running the command is the go-ahead) |
+| Independent volume QC (a reader read of the dispensed plate, liquid tracking) | proposed; QC stays pending |
+| A device record that survives a restart (instrument trace or log) | proposed |
+| A tool for a person to clear a hold, keeping the record and its action IDs | proposed; today a held run directory stays held, and work goes on in a new one that knows none of the old IDs |
+| An anchor for the record's last line (a key, or a copy outside the run folder) | proposed; without it, whole lines removed from the end are not detected |
+| Real hardware | not used; the slice runs only on chatterbox |
 
 ### Tool semantics
 
@@ -95,7 +294,7 @@ safely:
   a `simulated: true` value as a real measurement.
 - **Structured output.** Tools declare an output schema and return
   `structuredContent`, so clients parse results against a named shape instead of
-  an opaque object (requires `mcp>=1.9`).
+  an opaque object (requires `mcp>=1.10`).
 - **Errors.** Invalid arguments and unmet preconditions (unknown backend, bad
   well range, moving before `setup_deck`/home) are raised as tool errors.
   Expected operational states a correct call can still hit (hardware unreachable
@@ -111,7 +310,15 @@ This repo ships a project-scoped [`.mcp.json`](.mcp.json), so just open the repo
 in Claude Code and approve the **`plr`** server when prompted (check `/mcp` or
 `claude mcp list`). It starts on the `chatterbox` backend, and Claude Code loads
 [`CLAUDE.md`](CLAUDE.md) for the tool catalog and safety rules. Tools appear
-prefixed `plr_` (for example `plr_aspirate`).
+prefixed `plr_` (for example `plr_aspirate`). `.mcp.json` also sets
+`PLR_MCP_RUN_DIR=runs/agent`, a path relative to the directory the server
+starts in, so a session started from the repository root writes its run record
+to the git-ignored `runs/agent/`. Every such session shares that record, its
+action IDs and its hold. To go on after a hold, a person checks the plate,
+moves `runs/agent/` aside (for example to `runs/agent-held-<date>/`), and
+restarts the `plr` server (reconnect it from `/mcp`, or start a new session);
+the server then starts a new, empty `runs/agent/`, which knows none of the old
+action IDs.
 
 Prefer to register it yourself instead:
 
@@ -141,8 +348,14 @@ script (`which plr-mcp`) or run it as `python -m plr_mcp.server`.
 
 ## Backends
 
-Pick the liquid-handling backend with `PLR_MCP_BACKEND`, or override it per
-session in a `setup_deck` call (`backend="star"`, etc.).
+Pick the liquid-handling backend with `PLR_MCP_BACKEND`. It is fixed when the
+server starts: a `setup_deck` call (and the `backend` argument of
+`plr_run_pcr_enrichment_round1`) may name only that backend or `chatterbox`.
+Any other value is refused with an error and nothing connects, so an agent
+cannot move a simulation server onto hardware. The OT-2 address is fixed the
+same way: on an `ot2` server, `setup_deck` accepts no `host` but the server's
+`PLR_MCP_OT2_HOST`. To change hardware, restart the server with a different
+`PLR_MCP_BACKEND` or `PLR_MCP_OT2_HOST`.
 
 | Backend      | PyLabRobot backend       | Deck        | Runs with no hardware |
 |--------------|--------------------------|-------------|-----------------------|
@@ -203,17 +416,22 @@ operator's behalf.
 ## Layout
 
 ```
-.mcp.json      Claude Code project-scoped registration (starts on chatterbox)
+.mcp.json      Claude Code project-scoped registration (starts on chatterbox,
+               records to runs/agent)
 CLAUDE.md      guide Claude Code auto-loads (tools + safety rules)
 plr_mcp/
   lab.py       stateful PyLabRobot wrapper (all the real calls live here)
   server.py    FastMCP server, one thin tool per Lab method
   schemas.py   TypedDict result shapes (the tools' output schemas)
+  runlog.py    append-only, hash-chained run record and the action_id rules
   protocols.py validated starlab protocol wrappers (run_pcr_enrichment_round1)
   analysis.py  single-cell RNA-seq pipeline generator
+  slice/       the runnable slice: fixtures, retriever, saved plan, runner, CLI
 tests/
-  test_lab.py  pytest suite, runs on chatterbox (no hardware)
+  test_lab.py              pytest suite, runs on chatterbox (no hardware)
   test_stdio_transport.py  stdio session: 8 transfers, no stray line on stdout
+  test_run_record.py       clean stdio, backend lock, run record, action_id rules
+  test_slice.py            both slice cases end to end over stdio
 examples/
   smoke_test.py end-to-end run with no hardware
 evals/

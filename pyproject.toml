@@ -12,11 +12,15 @@ license = { text = "MIT" }
 authors = [{ name = "di", email = "di.hu.58ave@gmail.com" }]
 keywords = ["mcp", "pylabrobot", "lab-automation", "liquid-handling", "liquid_handler"]
 dependencies = [
-    # Lower bound 1.9: structured tool output (outputSchema/structuredContent)
-    # lands there. Upper bound <2: the v2 line replaces mcp.server.fastmcp.FastMCP
-    # with a new API, so an unpinned install would break the import once v2 is the
-    # default on PyPI. Re-validate before widening.
-    "mcp>=1.9.0,<2",
+    # Lower bound 1.22: the tests and the slice runner read structured tool
+    # output (outputSchema on tools, structuredContent on results), which first
+    # appears in 1.10, and mcp releases before 1.22 do not import with pydantic
+    # 2.14 or later (checked: 1.10.0 and 1.21.0 fail at import, 1.22.0 runs the
+    # tests and the slice on pydantic 2.14.4). Upper bound <2: the v2 line
+    # replaces mcp.server.fastmcp.FastMCP with a new API, so an unpinned install
+    # would break the import once v2 is the default on PyPI. Re-validate before
+    # widening.
+    "mcp>=1.22.0,<2",
     # Upper bound: the zero-motion STAR connect depends on PyLabRobot internals
     # verified on 0.2.x. Re-validate before widening.
     "pylabrobot>=0.2.1,<0.3",
@@ -38,6 +42,7 @@ Homepage = "https://github.com/di-omics/plr-mcp"
 
 [project.scripts]
 plr-mcp = "plr_mcp.server:main"
+plr-mcp-slice = "plr_mcp.slice.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["plr_mcp"]

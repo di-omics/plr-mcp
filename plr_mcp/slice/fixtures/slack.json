@@ -1,0 +1,34 @@
+{
+  "fixture": true,
+  "note": "Fictional Slack excerpts written for the plr-mcp demo. No real people, workspace or messages.",
+  "messages": [
+    {
+      "id": "SLK-101",
+      "channel": "#bench-ops",
+      "author": "bench lead",
+      "date": "2026-11-20",
+      "text": "From tomorrow: run the liquid-handling check every morning before any of the day's plates go on the deck."
+    },
+    {
+      "id": "SLK-102",
+      "channel": "#bench-ops",
+      "author": "automation lead",
+      "date": "2026-11-18",
+      "text": "If nobody is sure whether a dispense happened, do not run it again. Put the run on hold for a person to check."
+    },
+    {
+      "id": "SLK-103",
+      "channel": "#bench-ops",
+      "author": "reader scheduler",
+      "date": "2026-11-21",
+      "text": "The plate reader is booked every morning until 14:00, so the liquid-handling check QC is read after that."
+    },
+    {
+      "id": "SLK-104",
+      "channel": "#general",
+      "author": "facilities",
+      "date": "2026-11-21",
+      "text": "Freezer B defrost is moved to Friday."
+    }
+  ]
+}

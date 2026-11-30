@@ -1,0 +1,27 @@
+{
+  "fixture": true,
+  "note": "Fictional Drive excerpts written for the plr-mcp demo. No real documents.",
+  "documents": [
+    {
+      "id": "DRV-201",
+      "folder": "Lab methods",
+      "title": "Daily liquid-handling check, method v3",
+      "date": "2026-11-12",
+      "text": "1 transfer, 8-channel head, 50 uL per well, A1:H1 to A12:H12, fresh tips from tip column 1. A pass needs an independent volume measurement within 5 percent; completion is not a pass."
+    },
+    {
+      "id": "DRV-202",
+      "folder": "Lab methods",
+      "title": "Check deck layout",
+      "date": "2026-11-12",
+      "text": "Tip rack on rail 1, check plate on rail 10. Simulation runs use the same layout."
+    },
+    {
+      "id": "DRV-203",
+      "folder": "Lab methods",
+      "title": "PCR setup notes",
+      "date": "2026-10-30",
+      "text": "Thaw the master mix on ice and keep the PCR plate sealed until the cycler is ready."
+    }
+  ]
+}

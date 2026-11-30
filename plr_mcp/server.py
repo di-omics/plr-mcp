@@ -6,8 +6,26 @@ instance defined in `plr_mcp.lab`, which holds the live PyLabRobot objects.
 
 Pick the liquid-handling backend with PLR_MCP_BACKEND (chatterbox, star, ot2,
 evo); the default is chatterbox, which runs with no hardware. For ot2 set
-PLR_MCP_OT2_HOST to the robot's IP. A tool call to setup_deck can override the
-backend per session.
+PLR_MCP_OT2_HOST to the robot's IP. The backend and the OT-2 host are fixed
+when the server starts: a setup_deck call may name only that backend or
+chatterbox, and on ot2 no host but the server's own, so an agent cannot choose
+hardware through a tool argument.
+
+Clean stdio: the stdio transport keeps the process's original stdout for MCP
+messages only. Everything else written to stdout (the chatterbox backends print
+each action they simulate) is sent to stderr, so that printout cannot break a
+session.
+
+Run record: set PLR_MCP_RUN_DIR and every state-changing tool call that runs
+writes an intent line and an outcome line to <dir>/run_record.jsonl (see
+runlog.py). The liquid-handling tools take an optional action_id; with a run
+record, an action_id that completed is replayed from the record instead of run
+again, and one whose earlier attempt has no outcome line, or failed after it may
+have run, is refused, because it may have dispensed. While such an action is in
+the record, or when the record's hash chain does not verify, the run directory
+is on hold and no state-changing call runs.
+plr_run_log and plr_action_status read the record. PLR_MCP_SIM_FAULT is a
+simulation-only fault for demos and tests (see sim_fault_mode).
 
 Tool naming: every tool is registered under a `plr_` prefix (`plr_aspirate`,
 `plr_transfer`, ...) so it stays unambiguous when this server is loaded next to
@@ -21,8 +39,10 @@ deck_state, read_plate) apart from a tool that moves a physical arm or liquid
 
 Error convention (uniform across tools):
   * Invalid arguments and unmet preconditions RAISE (FastMCP returns them as tool
-    errors): an unknown backend, a bad well range, calling a liquid-handling tool
-    before setup_deck, or moving before a real instrument is homed.
+    errors): an unknown backend, a backend the server was not started with, a
+    bad well range, calling a liquid-handling tool before setup_deck, moving
+    before a real instrument is homed, or a call the run record refuses (an
+    uncertain action_id, a run on hold, or a record that does not verify).
   * Expected operational states that a correct call can still hit are RETURNED as
     a normal result with `ok: False` and a `notes` list the agent can act on: a
     hardware backend that is not reachable from this host, a missing vendor
@@ -35,9 +55,10 @@ measurement.
 from __future__ import annotations
 
 import io
+import json
 import os
 import sys
-from typing import Annotated, Literal, Optional, cast
+from typing import Any, Annotated, Awaitable, Callable, Dict, Literal, Mapping, Optional, cast
 
 import anyio
 from mcp.server.fastmcp import FastMCP
@@ -47,8 +68,17 @@ from pydantic import Field
 
 from . import schemas
 from .analysis import generate_analysis
-from .lab import Lab
+from .lab import Lab, LabNotReady
 from .protocols import run_pcr_enrichment_round1 as _run_pcr_enrichment_round1
+from .runlog import (
+    ID_PATTERN,
+    RunLog,
+    action_view,
+    broken_message,
+    hold_message,
+    holding,
+    new_action_id,
+)
 
 mcp = FastMCP("pylabrobot")
 
@@ -63,7 +93,165 @@ _backend = os.environ.get("PLR_MCP_BACKEND", "chatterbox").strip().lower()
 if os.environ.get("PLR_MCP_SIMULATE", "1").strip().lower() in ("0", "false", "no", "off"):
     _backend = "star"
 _host = os.environ.get("PLR_MCP_OT2_HOST")
+
+# Fixed at start. setup_deck may name only this backend or chatterbox, and on
+# ot2 only this host.
+SERVER_BACKEND = _backend
+SERVER_HOST = _host
+
+SIM_FAULT_MODES = ("lose_ack_after_execute", "lose_ack_after_record")
+SIM_FAULT_EXIT_CODE = 75
+
+
+class BackendNotAllowed(ValueError):
+    """A tool call named a backend other than the one the server started with."""
+
+
+def check_backend(backend: Optional[str]) -> None:
+    """Refuse a tool-call backend unless it is the server's own or chatterbox."""
+    if backend is not None and backend not in (SERVER_BACKEND, "chatterbox"):
+        raise BackendNotAllowed(
+            f"backend {backend!r} refused: this server was started with "
+            f"PLR_MCP_BACKEND={SERVER_BACKEND!r}, and a tool call may name only that "
+            "backend or 'chatterbox'. Nothing was connected. Restart the server to "
+            "change hardware."
+        )
+
+
+def check_host(backend: str, host: Optional[str]) -> None:
+    """Refuse an OT-2 host other than the one the server was started with."""
+    if backend == "ot2" and host is not None and host != SERVER_HOST:
+        raise BackendNotAllowed(
+            f"host {host!r} refused: this server was started with "
+            f"PLR_MCP_OT2_HOST={SERVER_HOST!r}, and a tool call cannot point it at another "
+            "robot. Nothing was connected. Restart the server to change hardware."
+        )
+
+
+def sim_fault_mode(backend: str, env: Mapping[str, str], recording: bool) -> Optional[str]:
+    """Read PLR_MCP_SIM_FAULT, a simulation-only fault for the interrupted demo.
+
+    lose_ack_after_execute: on the first liquid-handling call, write the intent
+    line, run the simulated command, then exit the process at once, with no
+    outcome line and no reply. lose_ack_after_record: the same, but write the
+    outcome line before exiting. Both act on the run record, so both need
+    PLR_MCP_RUN_DIR. The server refuses to start when the variable is set on any
+    backend other than chatterbox, names an unknown mode, or is set without
+    PLR_MCP_RUN_DIR.
+    """
+    mode = env.get("PLR_MCP_SIM_FAULT", "").strip()
+    if not mode:
+        return None
+    if backend != "chatterbox":
+        raise SystemExit(
+            f"plr-mcp: PLR_MCP_SIM_FAULT={mode} is a simulation-only fault and is refused on "
+            f"the {backend!r} backend. Unset PLR_MCP_SIM_FAULT to start this server."
+        )
+    if mode not in SIM_FAULT_MODES:
+        raise SystemExit(
+            f"plr-mcp: unknown PLR_MCP_SIM_FAULT={mode!r}; use {' or '.join(SIM_FAULT_MODES)}."
+        )
+    if not recording:
+        raise SystemExit(
+            f"plr-mcp: PLR_MCP_SIM_FAULT={mode} needs PLR_MCP_RUN_DIR: the fault acts on the "
+            "run record, so without one it would never fire."
+        )
+    return mode
+
+
+SIM_FAULT = sim_fault_mode(
+    SERVER_BACKEND, os.environ, bool(os.environ.get("PLR_MCP_RUN_DIR", "").strip())
+)
+RUNLOG = RunLog.from_env()
 LAB = Lab(backend=_backend, host=_host)
+
+_ACTION_ID = Annotated[
+    Optional[str],
+    Field(
+        pattern=ID_PATTERN,
+        description="Optional caller-chosen ID for this action (1 to 64 letters, digits, '.', "
+        "'_', ':' or '-'). With a run record (PLR_MCP_RUN_DIR): an ID that already completed "
+        "is not run again and its recorded result comes back with replayed=true and "
+        "recorded_by naming the session that ran it; an ID whose earlier attempt has no "
+        "outcome line, or failed after it may have run, is refused, because it may have "
+        "dispensed, and while it stays that way the whole run directory is on hold: every "
+        "state-changing call is refused, new IDs included, until a person checks. IDs are "
+        "shared by every session and restart on the same run directory, so make each one "
+        "unique to this move on this plate (for example with the date and plate name), and "
+        "never reuse one for a new move. Without an ID the call is recorded under a "
+        "generated one. Without a run record it is not checked.",
+    ),
+]
+
+_NOT_RECORDING = "PLR_MCP_RUN_DIR is not set, so this server writes no run record."
+
+
+def _sim_fault(point: str) -> None:
+    """Exit at once, with no reply, when the armed simulated fault is at `point`."""
+    if SIM_FAULT == point and LAB.backend == "chatterbox":
+        sys.stderr.write(
+            f"plr-mcp: SIMULATED FAULT {point} (simulation only): exiting now with no reply.\n"
+        )
+        sys.stderr.flush()
+        os._exit(SIM_FAULT_EXIT_CODE)
+
+
+async def _recorded(
+    tool: str,
+    arguments: Dict[str, Any],
+    call: Callable[[Optional[str]], Awaitable[dict]],
+    action_id: Optional[str] = None,
+    liquid: bool = False,
+) -> dict:
+    """Run 1 state-changing tool call under the run record.
+
+    Without PLR_MCP_RUN_DIR this only awaits the call, exactly as before. With
+    it: decide from the record (run, replay, or refuse), write the intent line,
+    run, write the outcome line. `liquid` marks the liquid-handling tools: their
+    commands go through the adapter's device record, which tells a failure
+    before any command reached the backend (executed "no") from one after
+    (executed "maybe").
+    """
+    if RUNLOG is None:
+        return await call(action_id)
+    aid = action_id or new_action_id()
+    args = json.loads(json.dumps(arguments))
+    begin = RUNLOG.begin(tool, args, aid, backend=LAB.backend, simulated=LAB.simulate)
+    if begin.decision == "replay" and begin.view and begin.view.last_outcome:
+        done = begin.view.last_outcome
+        seqs = [begin.view.intents[-1]["seq"], done["seq"]]
+        return {
+            **(done.get("result") or {}),
+            "action_id": aid,
+            "replayed": True,
+            "record_seqs": seqs,
+            "recorded_by": {k: done.get(k) for k in ("run_id", "session", "time")},
+        }
+    if begin.decision != "run" or begin.intent is None:
+        raise RuntimeError(begin.message)
+    lab = LAB  # setup_deck may replace LAB during the call
+    first_entry = len(lab.device_log)
+    try:
+        result = await call(aid)
+    except BaseException as exc:
+        # Only commands that reached the backend count; one PyLabRobot refused
+        # first (no tip, a tip already on) stays "not_sent".
+        log = lab.device_log[first_entry:]
+        sent = [e for e in log if e["action_id"] == aid and e["state"] != "not_sent"]
+        before_any = liquid or isinstance(exc, (LabNotReady, BackendNotAllowed))
+        executed = "maybe" if sent or not before_any else "no"
+        error = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+        RUNLOG.finish(begin.intent, "failed", executed, error, LAB.backend, LAB.simulate)
+        raise
+    if liquid:
+        _sim_fault("lose_ack_after_execute")
+    ok = result.get("ok") is not False
+    status, executed = ("completed", "yes") if ok else ("failed", "no")
+    outcome = RUNLOG.finish(begin.intent, status, executed, result, LAB.backend, LAB.simulate)
+    if liquid:
+        _sim_fault("lose_ack_after_record")
+    seqs = [begin.intent["seq"], outcome["seq"]]
+    return {**result, "action_id": aid, "replayed": False, "record_seqs": seqs}
 
 
 @mcp.tool(
@@ -98,10 +286,19 @@ async def connect_check() -> schemas.ConnectCheckResult:
 async def setup_deck(
     backend: Annotated[
         Optional[Literal["chatterbox", "star", "ot2", "evo"]],
-        Field(description="Liquid-handling backend; None uses the server's configured backend."),
+        Field(
+            description="Liquid-handling backend; None uses the server's configured backend. "
+            "Only that backend or chatterbox is accepted; the hardware backend is fixed when "
+            "the server starts (PLR_MCP_BACKEND), so any other value is refused."
+        ),
     ] = None,
     host: Annotated[
-        Optional[str], Field(description="OT-2 robot IP address (only used when backend='ot2').")
+        Optional[str],
+        Field(
+            description="OT-2 robot IP address. The host is fixed when the server starts "
+            "(PLR_MCP_OT2_HOST): on ot2 only that value is accepted, and other backends "
+            "ignore it."
+        ),
     ] = None,
     home: Annotated[
         bool,
@@ -132,9 +329,10 @@ async def setup_deck(
     """Initialize the liquid handler and place labware. Call this before any
     liquid handling tool.
 
-    backend: 'chatterbox' (simulation, no hardware), 'star' (liquid handler),
-    'ot2' (Opentrons OT-2, needs host), or 'evo' (Tecan Freedom EVO). Defaults
-    to the server's configured backend.
+    backend: defaults to the server's configured backend (PLR_MCP_BACKEND, fixed
+    at start). A call may name only that backend or 'chatterbox' (simulation,
+    no hardware); any other value is refused with an error and nothing
+    connects. Changing hardware means restarting the server.
 
     home: physical-motion gate for real hardware. Default False = connect
     without moving (for star, a zero-motion connect + identify); liquid-handling
@@ -144,20 +342,36 @@ async def setup_deck(
 
     tip_rail / plate_rail: deck rail positions. tip_rack / plate: PyLabRobot
     labware definition names, so they match what is physically on the deck.
-    host: OT-2 robot IP address (only used when backend='ot2')."""
-    global LAB
-    if backend is not None or host is not None:
-        LAB = Lab(backend=backend or LAB.backend, host=host or LAB.host)
-    return cast(
-        schemas.SetupDeckResult,
-        await LAB.setup_deck(
+    host: OT-2 robot IP address. Like the backend it is fixed at start
+    (PLR_MCP_OT2_HOST): on ot2 any other value is refused and nothing
+    connects; other backends ignore it."""
+
+    async def run(_aid: Optional[str]) -> dict:
+        global LAB
+        check_backend(backend)
+        target = backend or LAB.backend
+        check_host(target, host)
+        if backend is not None or host is not None:
+            await LAB._teardown()  # release any open link before building another
+            LAB = Lab(backend=target, host=SERVER_HOST)  # never a host from the call
+        return await LAB.setup_deck(
             tip_rail=tip_rail,
             plate_rail=plate_rail,
             home=home,
             tip_rack=tip_rack,
             plate=plate,
-        ),
+        )
+
+    arguments = dict(
+        backend=backend,
+        host=host,
+        home=home,
+        tip_rail=tip_rail,
+        plate_rail=plate_rail,
+        tip_rack=tip_rack,
+        plate=plate,
     )
+    return cast(schemas.SetupDeckResult, await _recorded("plr_setup_deck", arguments, run))
 
 
 @mcp.tool(
@@ -193,10 +407,20 @@ async def pick_up_tips(
             description="PyLabRobot range: 'A1', 'A1:H1' (a full column), or 'A1:D1'.",
         ),
     ] = "A1:H1",
+    action_id: _ACTION_ID = None,
 ) -> schemas.LiquidHandlingResult:
     """Pick up tips from the tip rack. `wells` is a PyLabRobot range such as
     'A1', 'A1:H1' (a full column), or 'A1:D1'."""
-    return cast(schemas.LiquidHandlingResult, await LAB.pick_up_tips(wells))
+    return cast(
+        schemas.LiquidHandlingResult,
+        await _recorded(
+            "plr_pick_up_tips",
+            {"wells": wells},
+            lambda aid: LAB.pick_up_tips(wells, action_id=aid),
+            action_id=action_id,
+            liquid=True,
+        ),
+    )
 
 
 @mcp.tool(
@@ -214,9 +438,19 @@ async def drop_tips(
         str,
         Field(pattern=_WELL_RANGE, description="PyLabRobot range to return tips to, e.g. 'A1:H1'."),
     ] = "A1:H1",
+    action_id: _ACTION_ID = None,
 ) -> schemas.LiquidHandlingResult:
     """Return tips to the tip rack at the given range."""
-    return cast(schemas.LiquidHandlingResult, await LAB.drop_tips(wells))
+    return cast(
+        schemas.LiquidHandlingResult,
+        await _recorded(
+            "plr_drop_tips",
+            {"wells": wells},
+            lambda aid: LAB.drop_tips(wells, action_id=aid),
+            action_id=action_id,
+            liquid=True,
+        ),
+    )
 
 
 @mcp.tool(
@@ -241,9 +475,19 @@ async def aspirate(
             description="Microliters per well. Upper bound is the 1000 uL default tip capacity.",
         ),
     ],
+    action_id: _ACTION_ID = None,
 ) -> schemas.LiquidHandlingResult:
     """Aspirate `volume` microliters from each plate well in `wells`."""
-    return cast(schemas.LiquidHandlingResult, await LAB.aspirate(wells, volume))
+    return cast(
+        schemas.LiquidHandlingResult,
+        await _recorded(
+            "plr_aspirate",
+            {"wells": wells, "volume": volume},
+            lambda aid: LAB.aspirate(wells, volume, action_id=aid),
+            action_id=action_id,
+            liquid=True,
+        ),
+    )
 
 
 @mcp.tool(
@@ -268,9 +512,19 @@ async def dispense(
             description="Microliters per well. Upper bound is the 1000 uL default tip capacity.",
         ),
     ],
+    action_id: _ACTION_ID = None,
 ) -> schemas.LiquidHandlingResult:
     """Dispense `volume` microliters into each plate well in `wells`."""
-    return cast(schemas.LiquidHandlingResult, await LAB.dispense(wells, volume))
+    return cast(
+        schemas.LiquidHandlingResult,
+        await _recorded(
+            "plr_dispense",
+            {"wells": wells, "volume": volume},
+            lambda aid: LAB.dispense(wells, volume, action_id=aid),
+            action_id=action_id,
+            liquid=True,
+        ),
+    )
 
 
 @mcp.tool(
@@ -307,11 +561,25 @@ async def transfer(
         Optional[str],
         Field(pattern=_WELL_RANGE, description="Tip range; defaults to A1..(n)1 for n wells."),
     ] = None,
+    action_id: _ACTION_ID = None,
 ) -> schemas.TransferResult:
     """Transfer `volume` microliters from `source` wells to `dest` wells in one
     head pass (pick up tips, aspirate, dispense, drop tips). Source and dest
-    ranges must have the same well count, at most one column."""
-    return cast(schemas.TransferResult, await LAB.transfer(source, dest, volume, tips=tips))
+    ranges must have the same well count, at most one column.
+
+    With a run record, pass an action_id to make the transfer safe to retry: a
+    completed action_id is replayed from the record and never dispenses twice;
+    one with no recorded outcome is refused, and the run should be held."""
+    return cast(
+        schemas.TransferResult,
+        await _recorded(
+            "plr_transfer",
+            {"source": source, "dest": dest, "volume": volume, "tips": tips},
+            lambda aid: LAB.transfer(source, dest, volume, tips=tips, action_id=aid),
+            action_id=action_id,
+            liquid=True,
+        ),
+    )
 
 
 @mcp.tool(
@@ -378,10 +646,17 @@ async def thermocycler(
 ) -> schemas.ThermocyclerResult:
     """Control the thermocycler. `action` is one of: set_block (needs
     block_temp), set_lid (needs lid_temp), open_lid, close_lid, deactivate,
-    status. Temperatures are in Celsius."""
+    status. Temperatures are in Celsius. status only reads, so it is not
+    written to the run record and still works while the run is on hold."""
+    if action == "status":
+        return cast(schemas.ThermocyclerResult, await LAB.thermocycler(action))
     return cast(
         schemas.ThermocyclerResult,
-        await LAB.thermocycler(action, block_temp=block_temp, lid_temp=lid_temp),
+        await _recorded(
+            "plr_thermocycler",
+            {"action": action, "block_temp": block_temp, "lid_temp": lid_temp},
+            lambda _aid: LAB.thermocycler(action, block_temp=block_temp, lid_temp=lid_temp),
+        ),
     )
 
 
@@ -410,10 +685,20 @@ async def heater_shaker(
 ) -> schemas.HeaterShakerResult:
     """Control the heater-shaker. `action` is one of: set_temperature (needs
     temperature in Celsius), shake (needs speed in rpm, optional duration in
-    seconds), stop, deactivate, status."""
+    seconds), stop, deactivate, status. status only reads, so it is not written
+    to the run record and still works while the run is on hold."""
+    if action == "status":
+        return cast(schemas.HeaterShakerResult, await LAB.heater_shaker(action))
+    arguments = {"action": action, "temperature": temperature, "speed": speed, "duration": duration}
     return cast(
         schemas.HeaterShakerResult,
-        await LAB.heater_shaker(action, temperature=temperature, speed=speed, duration=duration),
+        await _recorded(
+            "plr_heater_shaker",
+            arguments,
+            lambda _aid: LAB.heater_shaker(
+                action, temperature=temperature, speed=speed, duration=duration
+            ),
+        ),
     )
 
 
@@ -449,14 +734,24 @@ async def generate_analysis_pipeline(
     scrnaseq_analysis.py as a neutral downstream-analysis hook dispatcher.
     Hook implementations are not bundled. RESEARCH USE ONLY.
     """
-    return cast(
-        schemas.AnalysisPipelineResult,
-        generate_analysis(
+
+    async def run(_aid: Optional[str]) -> dict:
+        return generate_analysis(
             out_dir,
             read_length=read_length,
             strand=strand,
             cluster_resolution=cluster_resolution,
-        ),
+        )
+
+    arguments = dict(
+        out_dir=out_dir,
+        read_length=read_length,
+        strand=strand,
+        cluster_resolution=cluster_resolution,
+    )
+    return cast(
+        schemas.AnalysisPipelineResult,
+        await _recorded("plr_generate_analysis_pipeline", arguments, run),
     )
 
 
@@ -473,7 +768,10 @@ async def generate_analysis_pipeline(
 async def run_pcr_enrichment_round1(
     backend: Annotated[
         Literal["chatterbox", "star"],
-        Field(description="chatterbox dry-runs with no hardware; star drives the real STAR."),
+        Field(
+            description="chatterbox dry-runs with no hardware; star drives the real STAR and "
+            "is accepted only when the server was started with PLR_MCP_BACKEND=star."
+        ),
     ] = "chatterbox",
     mode: Annotated[
         Literal["deck", "pcr1-mm"],
@@ -502,21 +800,197 @@ async def run_pcr_enrichment_round1(
     wrapper fails closed if its transfer contract is incomplete.
 
     backend: 'chatterbox' dry-runs with no hardware; 'star' drives the real
-    liquid handler and requires confirm=True (human-gated: it homes the arm and
-    moves liquid). mode: 'deck' assigns the deck only; 'pcr1-mm' runs the
+    liquid handler, is accepted only on a server started with
+    PLR_MCP_BACKEND=star, and requires confirm=True (human-gated: it homes the
+    arm and moves liquid). mode: 'deck' assigns the deck only; 'pcr1-mm' runs the
     external run card's transfer. return_tips True is observation only; False
     discards (production). Set PLR_MCP_STARLAB_DIR to the starlab_live checkout
     (on starpi, the on-Pi path)."""
+    arguments = dict(
+        backend=backend, mode=mode, return_tips=return_tips, tip_col=tip_col, confirm=confirm
+    )
+
+    async def run(_aid: Optional[str]) -> dict:
+        check_backend(backend)
+        return await _run_pcr_enrichment_round1(
+            backend=backend, mode=mode, return_tips=return_tips, tip_col=tip_col, confirm=confirm
+        )
+
     return cast(
         schemas.PcrEnrichmentRound1Result,
-        await _run_pcr_enrichment_round1(
-            backend=backend,
-            mode=mode,
-            return_tips=return_tips,
-            tip_col=tip_col,
-            confirm=confirm,
-        ),
+        await _recorded("plr_run_pcr_enrichment_round1", arguments, run),
     )
+
+
+@mcp.tool(
+    name="plr_run_log",
+    annotations=ToolAnnotations(
+        title="Run log",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    ),
+)
+async def run_log(
+    last: Annotated[
+        Optional[int],
+        Field(ge=1, le=1000, description="Return only the last N lines; None returns all."),
+    ] = None,
+) -> schemas.RunLogResult:
+    """Read the run record (PLR_MCP_RUN_DIR/run_record.jsonl): its lines, or the
+    last N, plus whether the hash chain verifies and where it first breaks
+    (first_break_seq, and first_break_line, the line number in the file). Lines
+    that are not record lines (cut short by a crash, or edited) are skipped
+    and listed in torn_lines; one that the next line does not seal, at the end
+    or in the middle, breaks the chain. hold is true when the chain breaks, or
+    a liquid-handling action in the record is uncertain or failed after it may
+    have run (held_by lists them): then no state-changing call runs on this run
+    directory. Reads only; writes nothing."""
+    if RUNLOG is None:
+        return {
+            "ok": False,
+            "recording": False,
+            "simulated": LAB.simulate,
+            "notes": [_NOT_RECORDING],
+        }
+    check = RUNLOG.check()
+    lines = check.lines
+    held = holding(lines, ignore=RUNLOG.in_flight) if check.chain_ok else []
+    notes = []
+    if not check.chain_ok:
+        notes.append(broken_message(check, RUNLOG.run_dir))
+    elif held:
+        notes.append(hold_message(held, RUNLOG.run_dir))
+    return {
+        "ok": True,
+        "recording": True,
+        "path": RUNLOG.path,
+        "run_id": RUNLOG.run_id,
+        "session": RUNLOG.session,
+        "count": len(lines),
+        "lines": lines[-last:] if last else lines,
+        "chain_ok": check.chain_ok,
+        "first_break_seq": check.first_break_seq,
+        "first_break_line": check.first_break_line,
+        "break_reason": check.break_reason,
+        "torn_lines": check.torn,
+        "hold": not check.chain_ok or bool(held),
+        "held_by": [v.action_id for v in held],
+        "simulated": LAB.simulate,
+        "notes": notes,
+    }
+
+
+@mcp.tool(
+    name="plr_action_status",
+    annotations=ToolAnnotations(
+        title="Action status",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    ),
+)
+async def action_status(
+    action_id: Annotated[
+        str, Field(pattern=ID_PATTERN, description="The action_id to look up in the run record.")
+    ],
+) -> schemas.ActionStatusResult:
+    """What the run record holds for 1 action_id: not_seen, completed, failed,
+    or uncertain (an intent line with no outcome line: it may have dispensed).
+    Also returns the commands the instrument adapter in THIS server process
+    handled for it (device_record: not_sent when PyLabRobot refused it before
+    the backend, sent, acknowledged). That log is in memory only, so after a
+    server restart it is empty and cannot confirm or rule out an earlier
+    dispense. hold is true when a person must check before the run goes on:
+    this action is uncertain or failed after it may have run, another
+    liquid-handling action holds the run directory (held_by), or
+    the record's hash chain does not verify (chain_ok false). may_run is true
+    only when a call with this action_id would run now. recorded_by names the
+    run, session and time of its last outcome line (the same line a replay
+    returns), or of its first intent line when it has no outcome. Reads only."""
+    if RUNLOG is None:
+        return {
+            "ok": False,
+            "recording": False,
+            "simulated": LAB.simulate,
+            "notes": [_NOT_RECORDING],
+        }
+    check = RUNLOG.check()
+    view = action_view(check.lines, action_id)
+    running_here = action_id in RUNLOG.in_flight
+    held_by = [
+        v.action_id
+        for v in (holding(check.lines, ignore=RUNLOG.in_flight) if check.chain_ok else [])
+        if v.action_id != action_id
+    ]
+    hold = (view.holds and not running_here) or bool(held_by) or not check.chain_ok
+    device = LAB.device_record(action_id)
+    notes = [
+        {
+            "not_seen": "No line for this action_id; a call with it would run unless the run "
+            "is on hold.",
+            "completed": "Completed. A call with this action_id returns the recorded result "
+            "with replayed=true and does not run again.",
+            "failed": "Failed before any command reached the instrument; it may run again."
+            if view.executed == "no"
+            else "Failed after commands may have reached the instrument. Hold for a person.",
+            "uncertain": "This server is running it now; ask again when the call returns."
+            if running_here
+            else "An intent line has no outcome line: the call may still be running in "
+            "another server process, or it may have dispensed and its result was never "
+            "recorded. Not run again. Ask again; while it stays uncertain, hold the run for a "
+            "person.",
+        }[view.state]
+    ]
+    if not check.chain_ok:
+        notes.append(broken_message(check, RUNLOG.run_dir))
+    elif held_by:
+        held_views = [action_view(check.lines, a) for a in held_by]
+        notes.append(hold_message(held_views, RUNLOG.run_dir))
+    if device:
+        sent = sum(1 for e in device if e["state"] != "not_sent")
+        acked = sum(1 for e in device if e["state"] == "acknowledged")
+        device_note = (
+            f"The adapter in this server process sent {sent} commands to the backend for "
+            f"this action_id; {acked} were acknowledged."
+        )
+        if sent < len(device):
+            device_note += (
+                f" {len(device) - sent} more never reached the backend (state not_sent: "
+                "PyLabRobot refused them first)."
+            )
+    else:
+        device_note = (
+            "The adapter in this server process has no command for this action_id. It keeps "
+            "commands in memory only, so after a restart it cannot confirm or rule out an "
+            "earlier dispense."
+        )
+    first = view.intents[0] if view.intents else {}
+    last = view.last_outcome or {}
+    by = last or first
+    return {
+        "ok": True,
+        "recording": True,
+        "action_id": action_id,
+        "state": view.state,
+        "executed": view.executed,
+        "may_run": view.may_run and not hold and not running_here,
+        "hold": hold,
+        "held_by": held_by,
+        "chain_ok": check.chain_ok,
+        "possible_executions": view.possible_executions,
+        "intent_seqs": [i.get("seq") for i in view.intents],
+        "outcome_seqs": [o.get("seq") for o in view.outcomes],
+        "tool": first.get("tool"),
+        "arguments": first.get("arguments"),
+        "result": last.get("result"),
+        "recorded_by": {k: by.get(k) for k in ("run_id", "session", "time")} if by else None,
+        "device_record": device,
+        "simulated": LAB.simulate,
+        "notes": [notes[0], device_note, *notes[1:]],
+    }
 
 
 def _protocol_stdout() -> "anyio.AsyncFile[str]":
