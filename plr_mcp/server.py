@@ -27,6 +27,11 @@ is on hold and no state-changing call runs.
 plr_run_log and plr_action_status read the record. PLR_MCP_SIM_FAULT is a
 simulation-only fault for demos and tests (see sim_fault_mode).
 
+Expert calls: plr_expert_call applies a scientist's written rule to a simulated
+plate read and puts the rule, the decision and the check in the same record.
+It takes an action_id too, and it moves nothing, so it never holds a run (see
+expert/).
+
 Tool naming: every tool is registered under a `plr_` prefix (`plr_aspirate`,
 `plr_transfer`, ...) so it stays unambiguous when this server is loaded next to
 others. The Python function keeps the short name.
@@ -41,8 +46,9 @@ Error convention (uniform across tools):
   * Invalid arguments and unmet preconditions RAISE (FastMCP returns them as tool
     errors): an unknown backend, a backend the server was not started with, a
     bad well range, calling a liquid-handling tool before setup_deck, moving
-    before a real instrument is homed, or a call the run record refuses (an
-    uncertain action_id, a run on hold, or a record that does not verify).
+    before a real instrument is homed, an expert call step that cannot be done,
+    or a call the run record refuses (an uncertain action_id, a run on hold, or
+    a record that does not verify).
   * Expected operational states that a correct call can still hit are RETURNED as
     a normal result with `ok: False` and a `notes` list the agent can act on: a
     hardware backend that is not reachable from this host, a missing vendor
@@ -68,7 +74,9 @@ from pydantic import Field
 
 from . import schemas
 from .analysis import generate_analysis
+from .expert.second_plate import READ_PATTERN, CallRefused, run_step
 from .lab import Lab, LabNotReady
+from .protocols import ScriptNotFound
 from .protocols import run_pcr_enrichment_round1 as _run_pcr_enrichment_round1
 from .runlog import (
     ID_PATTERN,
@@ -183,6 +191,22 @@ _ACTION_ID = Annotated[
     ),
 ]
 
+# The expert call's own version: its steps move nothing, so they never hold a run.
+_STEP_ID = Annotated[
+    Optional[str],
+    Field(
+        pattern=ID_PATTERN,
+        description="Optional caller-chosen ID for this step (1 to 64 letters, digits, '.', "
+        "'_', ':' or '-'; at most 60 for decide, because its worklist adds 4 to number each "
+        "move). A step that already completed is not run again: its recorded result comes "
+        "back with replayed=true and recorded_by. A refused step may run again under the same "
+        "ID, also with a corrected read or decision_id. A step with no outcome line blocks only "
+        "its own ID. It moves nothing, so it does not hold the run: ask again under a new ID. "
+        "IDs are shared by every session on the same run directory. Without an ID the step is "
+        "recorded under a generated one.",
+    ),
+]
+
 _NOT_RECORDING = "PLR_MCP_RUN_DIR is not set, so this server writes no run record."
 
 
@@ -202,6 +226,7 @@ async def _recorded(
     call: Callable[[Optional[str]], Awaitable[dict]],
     action_id: Optional[str] = None,
     liquid: bool = False,
+    still: bool = False,
 ) -> dict:
     """Run 1 state-changing tool call under the run record.
 
@@ -210,7 +235,8 @@ async def _recorded(
     run, write the outcome line. `liquid` marks the liquid-handling tools: their
     commands go through the adapter's device record, which tells a failure
     before any command reached the backend (executed "no") from one after
-    (executed "maybe").
+    (executed "maybe"). `still` marks a tool that moves nothing, so any failure
+    of it is executed "no".
     """
     if RUNLOG is None:
         return await call(action_id)
@@ -238,7 +264,8 @@ async def _recorded(
         # first (no tip, a tip already on) stays "not_sent".
         log = lab.device_log[first_entry:]
         sent = [e for e in log if e["action_id"] == aid and e["state"] != "not_sent"]
-        before_any = liquid or isinstance(exc, (LabNotReady, BackendNotAllowed))
+        refused = isinstance(exc, (LabNotReady, BackendNotAllowed, ScriptNotFound))
+        before_any = liquid or still or refused
         executed = "maybe" if sent or not before_any else "no"
         error = {"error": f"{type(exc).__name__}: {exc}"[:300]}
         RUNLOG.finish(begin.intent, "failed", executed, error, LAB.backend, LAB.simulate)
@@ -823,6 +850,136 @@ async def run_pcr_enrichment_round1(
 
 
 @mcp.tool(
+    name="plr_expert_call",
+    annotations=ToolAnnotations(
+        title="Expert call",
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=False,
+    ),
+)
+async def expert_call(
+    step: Annotated[
+        Literal["open", "decide", "check"],
+        Field(
+            description="open: put the call's rule in the run record before any plate is "
+            "judged. decide: judge a plate made at the first dose range (a first plate, or the "
+            "repeat that decide asked for); needs read. check: judge the second plate; needs "
+            "read and decision_id."
+        ),
+    ],
+    call: Annotated[
+        Literal["second_plate"],
+        Field(description="Which written call to make. Only second_plate exists."),
+    ] = "second_plate",
+    read: Annotated[
+        Optional[str],
+        Field(
+            pattern=READ_PATTERN,
+            description="decide and check: the file name of a plate read in "
+            "<PLR_MCP_RUN_DIR>/reads/, a JSON object with assay, plate, simulated (must be "
+            "true) and signal (384 numbers, A1 to P24). A person or a reader puts it there; "
+            "plr_read_plate does not.",
+        ),
+    ] = None,
+    decision_id: Annotated[
+        Optional[str],
+        Field(
+            pattern=ID_PATTERN,
+            description="check: the action_id of the decide step whose second plate this is.",
+        ),
+    ] = None,
+    action_id: _STEP_ID = None,
+) -> schemas.ExpertCallResult:
+    """Make a scientist's written call on a plate, and record it. Moves nothing.
+
+    The second_plate call is for dose-response plates with 1 peptide per row.
+    After the controls, the duplicates and the fit pass, it drops a row whose
+    fitted curve levels off below half the reference response, even if the row
+    is still rising. Otherwise, if the fitted midpoint is above a third of the
+    top dose, it does not report it: that row's doses move 64-fold higher, for 1
+    second plate. (Below 3 times the lowest dose, they move 64-fold lower.)
+
+    Use the steps in order. You must be able to open files in PLR_MCP_RUN_DIR:
+    only the returned `file` holds the worklist.
+
+    1. open records the rule, with the sha256 of its card and code, and copies
+       the card, with its limits, into calls/. If the card or the code changes
+       after that, decide and check refuse.
+    2. decide returns decision. second_plate: follow the worklist in `file` (see
+       below), then have plate next_plate read and use check. repeat_plate: the
+       controls failed, so nothing on the plate counts; have plate next_plate
+       made once at the same doses, and send its read to decide. (In a new run
+       directory by then? Ask a person to copy both reads there. Decide the
+       failed first plate, then the repeat you already have. Do not have it made
+       again.) no_second_plate: report what this plate settled. person_decides:
+       stop and tell the person. If the rule flags more rows than 1 rack of tips
+       can serve (10 up or 6 down), it returns person_decides and no worklist.
+    3. check returns outcome: settled, or person_decides if a row is unsettled.
+       It refuses unless exactly the worklist ran. It takes the doses from those
+       moves and from what the worklist says the wells held at the start.
+       Nothing in the record shows that fill, or how the assay plate was made
+       from the new doses, so the check cannot see a mistake there.
+
+    decide and check refuse a plate whose signal goes the wrong way for its
+    assay: it may be turned around, so ask for it to be checked and read again
+    into a new file. Then send the step again. Do not abandon the run.
+
+    The worklist: its load and to_assay_plate notes are for a person or a
+    dispenser (in simulation there is nothing to load), so do not fill wells
+    with these tools. Call plr_setup_deck with deck.arguments. Then make every
+    call under moves, in order, each with its own action_id. Make no other deck
+    setup or liquid-handling call (plr_run_pcr_enrichment_round1 counts as one).
+    If a move is refused before it runs (plr_action_status says failed, executed
+    no), correct it and send it again under the same action_id. But if it says
+    the deck is not set up after any move has run, this is not the server that
+    set up the deck (it may have restarted). Do not set up the deck or send any
+    move: stop and tell the person.
+    Send the setup and every move in 1 server session. If the server restarts
+    after the first move and before the last, the series cannot be finished:
+    stop and tell the person. (Before the first move, set up the deck again.)
+    Each new series needs unused tips, a new plate, and a run directory with no
+    liquid-handling calls yet.
+
+    Report only what a completed decide or check returned in midpoints_nM,
+    never a number from a file alone. check can return midpoints_nM even when
+    its outcome is person_decides. Never report the first plate's midpoint for a
+    row in move_up or move_down. Rows in person_looks or unsettled go to a
+    person. Midpoints that a completed step returned still stand if a move puts
+    the run on hold later. If chain_ok is false, report nothing from the record
+    until a person has checked it. Except for a plate that may be turned around,
+    if a step is
+    refused because a person must check the plate, send nothing more. Never
+    write a read yourself unless a person asks you to
+    simulate one, and do not start another plate after check. Needs
+    PLR_MCP_RUN_DIR. Simulation only: the limits are examples for a simulated
+    screen, so it refuses on a hardware backend and for a read that is not
+    marked simulated."""
+    if RUNLOG is None:
+        return {
+            "ok": False,
+            "call": call,
+            "step": step,
+            "simulated": LAB.simulate,
+            "notes": [_NOT_RECORDING],
+        }
+    log = RUNLOG
+
+    async def run(aid: Optional[str]) -> dict:
+        if not LAB.simulate:
+            raise CallRefused(
+                f"this call is simulation only, and this server runs on {LAB.backend!r}"
+            )
+        return run_step(log, step, read, decision_id, aid or new_action_id())
+
+    arguments = dict(call=call, step=step, read=read, decision_id=decision_id)
+    with log.one_step():  # until the outcome line is written, so no step misses another
+        reply = await _recorded("plr_expert_call", arguments, run, action_id=action_id, still=True)
+    return cast(schemas.ExpertCallResult, reply)
+
+
+@mcp.tool(
     name="plr_run_log",
     annotations=ToolAnnotations(
         title="Run log",
@@ -904,12 +1061,14 @@ async def action_status(
     the backend, sent, acknowledged). That log is in memory only, so after a
     server restart it is empty and cannot confirm or rule out an earlier
     dispense. hold is true when a person must check before the run goes on:
-    this action is uncertain or failed after it may have run, another
-    liquid-handling action holds the run directory (held_by), or
-    the record's hash chain does not verify (chain_ok false). may_run is true
-    only when a call with this action_id would run now. recorded_by names the
-    run, session and time of its last outcome line (the same line a replay
-    returns), or of its first intent line when it has no outcome. Reads only."""
+    this action is uncertain or failed after it may have run (never an expert
+    call step, which moves nothing), another liquid-handling action holds the
+    run directory (held_by), or the record's hash chain does not verify
+    (chain_ok false). may_run is true
+    only when a call with this action_id would run now. tool, arguments, result
+    and recorded_by all describe its last attempt. recorded_by names the run,
+    session and time of that attempt's outcome line (the same line a replay
+    returns), or of its intent line when it has no outcome. Reads only."""
     if RUNLOG is None:
         return {
             "ok": False,
@@ -938,6 +1097,10 @@ async def action_status(
             else "Failed after commands may have reached the instrument. Hold for a person.",
             "uncertain": "This server is running it now; ask again when the call returns."
             if running_here
+            else "An intent line has no outcome line: the step may still be running in another "
+            "server process, or its server stopped. Not run again. It moves nothing, so it does "
+            "not hold the run: use a new action_id."
+            if view.moves_nothing
             else "An intent line has no outcome line: the call may still be running in "
             "another server process, or it may have dispensed and its result was never "
             "recorded. Not run again. Ask again; while it stays uncertain, hold the run for a "
@@ -967,9 +1130,10 @@ async def action_status(
             "commands in memory only, so after a restart it cannot confirm or rule out an "
             "earlier dispense."
         )
-    first = view.intents[0] if view.intents else {}
-    last = view.last_outcome or {}
-    by = last or first
+    call = view.intents[-1] if view.intents else {}
+    # An attempt with no outcome must not show an earlier attempt's result or session.
+    last = {} if view.state == "uncertain" else view.last_outcome or {}
+    by = last or call
     return {
         "ok": True,
         "recording": True,
@@ -983,8 +1147,8 @@ async def action_status(
         "possible_executions": view.possible_executions,
         "intent_seqs": [i.get("seq") for i in view.intents],
         "outcome_seqs": [o.get("seq") for o in view.outcomes],
-        "tool": first.get("tool"),
-        "arguments": first.get("arguments"),
+        "tool": call.get("tool"),
+        "arguments": call.get("arguments"),
         "result": last.get("result"),
         "recorded_by": {k: by.get(k) for k in ("run_id", "session", "time")} if by else None,
         "device_record": device,

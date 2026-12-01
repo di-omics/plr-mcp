@@ -1,0 +1,51 @@
+{
+  "call": "second_plate",
+  "title": "When is a second plate worth running?",
+  "saw": "The curve is still rising at its top dose, so the plate cannot show where it levels off.",
+  "rule": "Fit the curve. If it levels off below half the reference response, drop it. If not, and the midpoint is above a third of the top dose, do not report it: move that peptide's 10 doses 64-fold higher and run 1 second plate. If it is below 3 times the lowest dose, move them 64-fold lower.",
+  "action": "Make the new 4-fold series on the liquid handler, with a new tip and a mix at every step. Then run the assay and read the second plate.",
+  "check": "Report the midpoint only if the second plate's controls pass, the duplicates agree, the curve fits and levels off at half the reference response or more, and the midpoint sits inside the doses that were made.",
+  "stop": [
+    "The plate's controls fail: nothing on it counts and no doses move. Repeat it once, at the same doses.",
+    "The signal goes the wrong way for the assay: the plate may be turned around, so it is not judged until it is read again.",
+    "The duplicates disagree, the curve does not fit, its midpoint is not bracketed, or a taller curve than the fit allows would fit better: a person looks at it.",
+    "The fitted curve levels off below half the reference response: the row is dropped, even if it is still rising.",
+    "The repeat fails its controls too, 1 rack of tips cannot make the new doses, or the second plate does not settle the row: a person decides. After a row's doses have moved, no further plate is automatic.",
+    "A move has no recorded outcome: the run is on hold and nothing is judged."
+  ],
+  "status": "Example limits for a simulated screen. Not checked on a real plate.",
+  "assay_signal": {
+    "ip1": "falls",
+    "camp": "rises",
+    "arr": "rises"
+  },
+  "limits": {
+    "z_prime_min": 0.5,
+    "control_cv_max_percent": 20,
+    "duplicate_gap_max": 0.35,
+    "fit_rms_max": 0.1,
+    "response_min": 0.5,
+    "edge_fold": 3
+  },
+  "doses": {
+    "points": 10,
+    "fold": 4,
+    "first_top_M": 1e-07,
+    "shift_fold": 64,
+    "top_max_M": 1e-05,
+    "top_min_M": 1e-10
+  },
+  "series": {
+    "plate": "thermo_AB_384_wellplate_40uL_Vb_MicroAmp",
+    "tip_rack": "hamilton_96_tiprack_50uL_filter",
+    "stock_M": 6.4e-06,
+    "transfer_uL": 8,
+    "diluent_uL": 24,
+    "mix_cycles": 3,
+    "mix_uL": 16,
+    "well_max_uL": 40,
+    "tip_max_uL": 50,
+    "tips_in_rack": 96
+  },
+  "retest_plate_offset": 30
+}

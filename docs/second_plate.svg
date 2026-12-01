@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 400" role="img" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="300">
+<title>Row J, before and after its second plate (simulated)</title>
+<rect width="920" height="400" fill="#ffffff"/>
+<text x="64.0" y="36.0" font-size="20" fill="#111111">Plate 1: still rising</text>
+<text x="64.0" y="60.0" font-size="14" fill="#666666">No midpoint reported</text>
+<line x1="64.0" y1="275.3" x2="444.0" y2="275.3" stroke="#e3e3e3" stroke-width="1"/>
+<text x="54.0" y="279.3" font-size="13" fill="#666666" text-anchor="end">0</text>
+<line x1="64.0" y1="183.7" x2="444.0" y2="183.7" stroke="#e3e3e3" stroke-width="1"/>
+<text x="54.0" y="187.7" font-size="13" fill="#666666" text-anchor="end">0.5</text>
+<line x1="64.0" y1="92.0" x2="444.0" y2="92.0" stroke="#e3e3e3" stroke-width="1"/>
+<text x="54.0" y="96.0" font-size="13" fill="#666666" text-anchor="end">1</text>
+<text x="111.5" y="334.0" font-size="13" fill="#666666" text-anchor="middle">1 pM</text>
+<text x="206.5" y="334.0" font-size="13" fill="#666666" text-anchor="middle">100 pM</text>
+<text x="301.5" y="334.0" font-size="13" fill="#666666" text-anchor="middle">10 nM</text>
+<text x="396.5" y="334.0" font-size="13" fill="#666666" text-anchor="middle">1 uM</text>
+<line x1="349.0" y1="92.0" x2="349.0" y2="312.0" stroke="#111111" stroke-width="1"/>
+<text x="341.0" y="110.3" font-size="13" fill="#111111" text-anchor="end">top dose, 100 nM</text>
+<circle cx="91.6" cy="285.5" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="120.2" cy="275.8" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="148.8" cy="290.4" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="177.4" cy="276.3" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="206.0" cy="280.4" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="234.6" cy="272.7" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="263.2" cy="273.2" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="291.8" cy="257.3" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="320.4" cy="230.0" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="349.0" cy="185.1" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<text x="516.0" y="36.0" font-size="20" fill="#111111">Plate 31: doses 64-fold higher</text>
+<text x="516.0" y="60.0" font-size="14" fill="#666666">The curve levels off, so the midpoint is reported</text>
+<line x1="516.0" y1="275.3" x2="896.0" y2="275.3" stroke="#e3e3e3" stroke-width="1"/>
+<text x="506.0" y="279.3" font-size="13" fill="#666666" text-anchor="end">0</text>
+<line x1="516.0" y1="183.7" x2="896.0" y2="183.7" stroke="#e3e3e3" stroke-width="1"/>
+<text x="506.0" y="187.7" font-size="13" fill="#666666" text-anchor="end">0.5</text>
+<line x1="516.0" y1="92.0" x2="896.0" y2="92.0" stroke="#e3e3e3" stroke-width="1"/>
+<text x="506.0" y="96.0" font-size="13" fill="#666666" text-anchor="end">1</text>
+<text x="563.5" y="334.0" font-size="13" fill="#666666" text-anchor="middle">1 pM</text>
+<text x="658.5" y="334.0" font-size="13" fill="#666666" text-anchor="middle">100 pM</text>
+<text x="753.5" y="334.0" font-size="13" fill="#666666" text-anchor="middle">10 nM</text>
+<text x="848.5" y="334.0" font-size="13" fill="#666666" text-anchor="middle">1 uM</text>
+<polyline points="629.4,275.3 631.6,275.3 633.7,275.3 635.8,275.3 638.0,275.3 640.1,275.2 642.3,275.2 644.4,275.2 646.6,275.2 648.7,275.2 650.9,275.2 653.0,275.2 655.2,275.1 657.3,275.1 659.4,275.1 661.6,275.1 663.7,275.0 665.9,275.0 668.0,275.0 670.2,274.9 672.3,274.9 674.5,274.9 676.6,274.8 678.7,274.7 680.9,274.7 683.0,274.6 685.2,274.5 687.3,274.4 689.5,274.3 691.6,274.2 693.8,274.1 695.9,274.0 698.0,273.8 700.2,273.7 702.3,273.5 704.5,273.3 706.6,273.1 708.8,272.9 710.9,272.6 713.1,272.3 715.2,272.0 717.4,271.6 719.5,271.2 721.6,270.8 723.8,270.3 725.9,269.8 728.1,269.2 730.2,268.6 732.4,267.9 734.5,267.1 736.7,266.3 738.8,265.4 740.9,264.4 743.1,263.3 745.2,262.1 747.4,260.9 749.5,259.5 751.7,258.0 753.8,256.4 756.0,254.7 758.1,252.8 760.2,250.9 762.4,248.8 764.5,246.5 766.7,244.2 768.8,241.7 771.0,239.2 773.1,236.5 775.3,233.7 777.4,230.8 779.6,227.8 781.7,224.8 783.8,221.7 786.0,218.6 788.1,215.4 790.3,212.3 792.4,209.2 794.6,206.1 796.7,203.0 798.9,200.0 801.0,197.1 803.1,194.3 805.3,191.6 807.4,188.9 809.6,186.4 811.7,184.0 813.9,181.8 816.0,179.6 818.2,177.6 820.3,175.7 822.4,174.0 824.6,172.3 826.7,170.8 828.9,169.4 831.0,168.1 833.2,166.8 835.3,165.7 837.5,164.7 839.6,163.8 841.8,162.9 843.9,162.1 846.0,161.4 848.2,160.7 850.3,160.1 852.5,159.6 854.6,159.1 856.8,158.6 858.9,158.2 861.1,157.9 863.2,157.5 865.3,157.2 867.5,157.0 869.6,156.7 871.8,156.5 873.9,156.3 876.1,156.1 878.2,155.9 880.4,155.8 882.5,155.6 884.6,155.5 886.8,155.4" fill="none" stroke="#666666" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<line x1="788.5" y1="214.9" x2="788.5" y2="312.0" stroke="#111111" stroke-width="1"/>
+<text x="780.5" y="301.0" font-size="13" fill="#111111" text-anchor="end">midpoint 54.7 nM</text>
+<circle cx="629.4" cy="271.2" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="658.0" cy="275.0" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="686.6" cy="269.0" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="715.2" cy="282.0" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="743.8" cy="258.3" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="772.4" cy="237.6" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="801.0" cy="199.2" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="829.6" cy="161.2" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="858.2" cy="167.3" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<circle cx="886.8" cy="152.4" r="5" fill="#111111" stroke="#ffffff" stroke-width="2"/>
+<text x="64.0" y="378.0" font-size="13" fill="#666666">Simulated IP-1 assay, row J. Each dot is the mean of 2 wells at 1 dose (log scale). Response: 0 = vehicle, 1 = reference.</text>
+</svg>

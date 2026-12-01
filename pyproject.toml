@@ -43,6 +43,7 @@ Homepage = "https://github.com/di-omics/plr-mcp"
 [project.scripts]
 plr-mcp = "plr_mcp.server:main"
 plr-mcp-slice = "plr_mcp.slice.cli:main"
+plr-mcp-second-plate = "plr_mcp.expert.demo:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["plr_mcp"]

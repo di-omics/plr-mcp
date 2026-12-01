@@ -56,6 +56,46 @@ read the safety rules before doing anything on a non-`chatterbox` backend.
    plate, for example `2026-11-21.checkplate.transfer-1`; a reused ID replays
    the old result (`replayed: true`, `recorded_by` names the session) and
    moves nothing.
+9. **Follow an expert call exactly as it is returned.** `plr_expert_call`
+   applies a scientist's written rule; do not overrule it. Use `open` before
+   any plate is judged.
+   - **Reads:** a person or a reader puts each read in `reads/`. Never write one
+     yourself unless a person asks you to simulate one, and do not use
+     `plr_read_plate` for this call. Never edit the card, the rule's code, or a
+     file in `reads/` or `calls/`.
+   - **The worklist:** its `load` and `to_assay_plate` notes are for a person or
+     a dispenser. Do not fill wells with these tools (in simulation there is
+     nothing to load). Send its deck setup, then every move in order, each with
+     its own `action_id`, all in 1 server session. Send no other deck setup or
+     liquid-handling call on that run directory until `check` is done
+     (`plr_run_pcr_enrichment_round1` counts as one). If a move is refused before
+     it runs (`failed`, `executed: no`), correct it and send it again under the
+     same `action_id`. But if it says the deck is not set up after any move has
+     run, this is not the server that set up the deck (it may have restarted): do
+     not set up the deck or send any move, stop and tell the person.
+     If the server restarts before the first move, set up the
+     deck again. If it restarts after the first move and before the last, the
+     series cannot be finished: stop and tell the person.
+   - **A repeat:** send its read (plate `next_plate`) to `decide`, not `check`.
+     If you are in a new run directory by then, ask a person to copy both reads
+     there. Decide the failed first plate, then the repeat you already have. Do
+     not have it made again.
+   - **A plate that may be turned around:** ask a person to check it and read it
+     again into a new file. Then send the step again. Do not abandon the run.
+   - **What to report:** only `midpoints_nM` from a completed `decide` or `check`
+     reply (or its record line), never a number from a file alone. `check` can
+     return midpoints even when its outcome is `person_decides`. Never report the
+     first plate's midpoint for a row in `move_up` or `move_down`. Rows in
+     `person_looks` or `unsettled` go to a person, with no midpoint. Midpoints
+     that a completed step returned still stand if a move puts the run on hold
+     later. If `chain_ok` is false, report nothing from the record until a person
+     has checked it.
+   - **Stop and tell the person** after `check` or `person_decides`, or if any
+     other step is refused because a person must check the plate. The run may
+     not be on hold, but send nothing more. Do not start another plate. Each new
+     series needs a new run directory, which only a person can set up (rule 8).
+
+   Simulated reads only.
 
 ## How Claude Code connects
 
@@ -80,10 +120,10 @@ Probes -- read-only, safe to repeat:
   chain verifies and where it first breaks, and `hold` / `held_by`.
 - `plr_action_status` -- what the record holds for 1 `action_id`: `not_seen`,
   `completed`, `failed` or `uncertain`, plus `hold`, `held_by`, `may_run`,
-  `chain_ok`, `recorded_by` (the session of its last outcome line, the same
-  one a replay names), and the commands this server process's adapter handled
-  for it (`device_record`: `not_sent`, `sent` or `acknowledged`; empty after a
-  restart).
+  `chain_ok`, `recorded_by` (the session of its last attempt: its outcome line,
+  the same one a replay names, or its intent line if it has none), and the
+  commands this server process's adapter handled for it (`device_record`:
+  `not_sent`, `sent` or `acknowledged`; empty after a restart).
 
 Motion -- destructive on real hardware:
 
@@ -98,6 +138,25 @@ Motion -- destructive on real hardware:
   Their `status` action only reads: it writes no record line and works on hold.
 - `plr_run_pcr_enrichment_round1` -- runs the operator's **validated** starlab PCR1 script
   (not a reimplementation); `star` needs `confirm=true`.
+
+Expert calls -- write evidence files and the run record, move nothing:
+
+- `plr_expert_call` -- `step`: `open` (put the rule in the record, with the
+  sha256 of its card and code), `decide` (judge a plate made at the first dose
+  range, or the repeat it asked for; needs `read`), `check` (judge the second
+  plate; needs `read` and `decision_id`). `decide` returns `second_plate`,
+  `repeat_plate`, `no_second_plate` or `person_decides`; `check` returns
+  `settled` or `person_decides`. Both return the midpoints to report in
+  `midpoints_nM`. The worklist is only in the returned `file`, in the run
+  directory, so you need access to its files. A step that the call itself
+  refuses, or that fails, is recorded as `failed` with `executed: no` and may
+  run again under the same `action_id`, also with a corrected `read` or
+  `decision_id`. One the run record refuses (for example on hold), or with
+  invalid input, writes nothing. An unfinished step blocks only its own
+  `action_id`.
+  Refused on a hardware backend, for a read not marked `simulated`, and for a
+  plate whose signal goes the wrong way. See `docs/expert-calls.md` and safety
+  rule 9.
 
 Codegen -- writes files, no hardware:
 
@@ -127,6 +186,16 @@ liquid-handling steps with a person watching. For PCR1: `mode='deck'`
 - `plr_mcp/slice/` -- the runnable slice (`uv run plr-mcp-slice`): fictional
   fixtures, a keyword retriever, a saved deterministic plan (no LLM), and a
   runner that drives this server over stdio. See the README.
+- `plr_mcp/expert/` -- the second-plate call behind `plr_expert_call`
+  (`uv run plr-mcp-second-plate`): `second_plate.json` (the card: the 4 parts,
+  limits, doses and volumes), `curves.py` (the fit, the order of the checks and
+  the labels), `series.py` (the worklist, and the match and replay of the
+  recorded moves), `second_plate.py` (the 3 steps), and `sim_assay.py` (the
+  simulated assay, used only by the demo, the comparison and the figure). If you
+  change the card, the fit or the simulated assay, rerun
+  `python -m plr_mcp.expert.compare --out results --draws 500` and
+  `python -m plr_mcp.expert.figure --out docs/second_plate.svg`, and update the
+  text that quotes them.
 - `plr_mcp/protocols.py` -- wrappers that import & run validated starlab scripts.
 - `plr_mcp/analysis.py` -- pipeline-script generator (pure string templating).
 

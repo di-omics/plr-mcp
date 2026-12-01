@@ -22,6 +22,10 @@ _DEFAULT_STARLAB_DIR = os.path.expanduser("~/Downloads/plr-tested/liquid-handler
 PCR_ENRICHMENT_ROUND1_SCRIPT = "01_pcr_enrichment_round1_mastermix_col1.py"
 
 
+class ScriptNotFound(FileNotFoundError):
+    """The operator's script is not there, so nothing was loaded or run."""
+
+
 def starlab_dir() -> str:
     return os.environ.get("PLR_MCP_STARLAB_DIR", _DEFAULT_STARLAB_DIR)
 
@@ -33,7 +37,7 @@ def pcr_enrichment_round1_script_path() -> str:
 def _load_script(filename: str) -> Any:
     path = os.path.join(starlab_dir(), filename)
     if not os.path.exists(path):
-        raise FileNotFoundError(
+        raise ScriptNotFound(
             f"validated script not found at {path}. Set PLR_MCP_STARLAB_DIR to your "
             "plr-tested starlab_live directory (on starpi, the on-Pi checkout)."
         )

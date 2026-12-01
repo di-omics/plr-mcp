@@ -32,9 +32,9 @@ The results of state-changing tools also declare ``action_id``, ``replayed``
 and ``record_seqs``. They are filled only when the server writes a run record
 (PLR_MCP_RUN_DIR is set): the action_id the call was recorded under, whether
 the result was replayed from the record instead of executed, and the seq
-numbers of its intent and outcome lines. The liquid-handling results also
-declare ``recorded_by`` (the run, session and time of the recorded outcome),
-filled only on a replay. Without a run record all of these stay null.
+numbers of its intent and outcome lines. The liquid-handling and expert call
+results also declare ``recorded_by`` (the run, session and time of the recorded
+outcome), filled only on a replay. Without a run record all of these stay null.
 """
 
 from __future__ import annotations
@@ -209,6 +209,44 @@ class PcrEnrichmentRound1Result(TypedDict, total=False):
     action_id: Optional[str]
     replayed: Optional[bool]
     record_seqs: Optional[List[int]]
+
+
+class ExpertCallResult(TypedDict, total=False):
+    """expert_call: what 1 step of a written expert call decided."""
+
+    ok: Optional[bool]
+    call: Optional[str]
+    step: Optional[str]
+    saw: Optional[str]
+    rule: Optional[str]
+    action: Optional[str]
+    check: Optional[str]
+    assay: Optional[str]
+    plate: Optional[int]
+    decision: Optional[str]
+    decision_id: Optional[str]
+    next_plate: Optional[int]
+    move_up: Optional[List[str]]
+    move_down: Optional[List[str]]
+    person_looks: Optional[List[str]]
+    moves: Optional[int]
+    outcome: Optional[str]
+    midpoints_nM: Optional[Dict[str, float]]
+    no_response: Optional[List[str]]
+    unsettled: Optional[List[str]]
+    controls_pass: Optional[bool]
+    z_prime: Optional[float]
+    card_sha256: Optional[str]
+    code_sha256: Optional[str]
+    read_sha256: Optional[str]
+    file: Optional[str]
+    file_sha256: Optional[str]
+    simulated: Optional[bool]
+    notes: Optional[List[str]]
+    action_id: Optional[str]
+    replayed: Optional[bool]
+    record_seqs: Optional[List[int]]
+    recorded_by: Optional[Dict[str, Any]]
 
 
 class RunLogResult(TypedDict, total=False):

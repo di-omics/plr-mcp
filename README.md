@@ -76,6 +76,7 @@ server is loaded next to others.
 | `plr_heater_shaker` | Set temperature, shake, stop, deactivate, status. |
 | `plr_generate_analysis_pipeline` | Generate a tool-agnostic, UMI-aware single-cell RNA-seq workflow with runtime-configured hooks for optional demultiplexing, UMI preprocessing, alignment, counting, and downstream analysis. Hook implementations are not bundled. |
 | `plr_run_pcr_enrichment_round1` | Run a validated PCR enrichment round 1 master-mix protocol by importing and executing the operator's existing starlab script (not a reimplementation). `chatterbox` dry-runs; `star` requires a server started with `PLR_MCP_BACKEND=star` and `confirm=true` (human-gated). See below. |
+| `plr_expert_call`   | Make a scientist's written call on a plate and record it. Moves nothing; simulated reads only. See [below](#expert-call-when-is-a-second-plate-worth-running). |
 | `plr_run_log`       | Read the run record: its lines (or the last N), whether the hash chain verifies, and where it first breaks. Read-only. |
 | `plr_action_status` | What the run record holds for 1 `action_id` (`not_seen`, `completed`, `failed`, or `uncertain`), plus the commands the adapter in this server process handled for it (`not_sent`, `sent`, `acknowledged`). Read-only. |
 
@@ -105,27 +106,30 @@ without it the server makes one up. The thermocycler and heater-shaker
 `status` actions only read, so they write no line. When `PLR_MCP_RUN_DIR` is
 not set, nothing is written and the tools run as before: their text results
 are the same, and the structured results of state-changing tools also carry
-`action_id`, `replayed` and `record_seqs` (and, for the liquid-handling tools,
-`recorded_by`) as null.
+`action_id`, `replayed` and `record_seqs` (and, for the liquid-handling tools
+and `plr_expert_call`, `recorded_by`) as null.
 
 The 5 liquid-handling tools (`plr_transfer`, `plr_aspirate`, `plr_dispense`,
-`plr_pick_up_tips`, `plr_drop_tips`) take an optional `action_id`. With a run
-record:
+`plr_pick_up_tips`, `plr_drop_tips`) and `plr_expert_call` take an optional
+`action_id`. With a run record:
 
 - an `action_id` that already completed is not run again; the recorded result
   comes back with `replayed: true` and `recorded_by` (the run, session and time
   of the recorded outcome);
 - an `action_id` with an intent line and no outcome line is refused: the
   earlier attempt is still running in another server process, or it may have
-  dispensed, so the run should be held for a person;
+  dispensed, so the run should be held for a person (an unfinished
+  `plr_expert_call` step moves nothing, so it blocks only its own ID);
 - an `action_id` whose outcome is `failed` with `executed: no` may run again;
-- reusing an `action_id` for a different call is refused;
+- reusing an `action_id` for a different call is refused, unless its last
+  attempt failed with `executed: no`;
 - a call without an `action_id` is recorded under a generated one.
 
 On a failure, `executed` comes from the adapter's device record: `no` when no
 command reached the backend (PyLabRobot refused it first, for example a
 channel with no tip), `maybe` when one did (for example the tips were picked
-up and then the aspirate failed).
+up and then the aspirate failed). `plr_expert_call` moves nothing, so there it
+is always `no`.
 
 The run directory is on hold while any liquid-handling action in the record
 has an intent line and no outcome line (and is not running in this server),
@@ -147,8 +151,8 @@ across a server restart and when 2 calls with the same `action_id` arrive
 close together. Action IDs are shared by every session and restart on the
 same run directory, so an ID must be unique to 1 move on 1 plate: reusing
 yesterday's ID replays yesterday's result and moves nothing. A call that is
-replayed or refused writes no line, so the record shows how many attempts of
-an action may have executed (at most 1). The chain catches edited, removed,
+replayed, or that these rules refuse, writes no line, so the record shows how
+many attempts of an action may have executed (at most 1). The chain catches edited, removed,
 reordered or inserted lines, and lines made unreadable anywhere, but not whole
 lines removed from the end, nor a record rewritten from some line to the end
 with freshly computed hashes: the hashes use no secret key, and nothing outside
@@ -277,6 +281,109 @@ What is live, what is a fixture, what is proposed:
 | A tool for a person to clear a hold, keeping the record and its action IDs | proposed; today a held run directory stays held, and work goes on in a new one that knows none of the old IDs |
 | An anchor for the record's last line (a key, or a copy outside the run folder) | proposed; without it, whole lines removed from the end are not detected |
 | Real hardware | not used; the slice runs only on chatterbox |
+
+## Expert call: when is a second plate worth running?
+
+An expert call is a scientist's judgement written so that an agent can act on
+it. This one is for dose-response plates. A peptide's midpoint (EC50) is the
+dose that gives half of its curve's full height. Responses are scaled so that
+vehicle is 0 and the reference agonist is 1. The call has 4 parts. They go in
+the run record before any plate is judged, with the sha256 of
+[their card](plr_mcp/expert/second_plate.json) and of the code that applies it:
+
+| Part | The second-plate call |
+|------|-----------------------|
+| **Saw** | The curve is still rising at its top dose, so the plate cannot show where it levels off. |
+| **Rule** | Fit the curve. If it levels off below half the reference response, drop it. If not, and the midpoint is above a third of the top dose, do not report it: move that peptide's 10 doses 64-fold higher and run 1 second plate. If it is below 3 times the lowest dose, move them 64-fold lower. |
+| **Action** | Make the new 4-fold series on the liquid handler, with a new tip and a mix at every step. Then run the assay and read the second plate. |
+| **Check** | Report the midpoint only if the second plate's controls pass, the duplicates agree, the curve fits and levels off at half the reference response or more, and the midpoint sits inside the doses that were made. |
+
+```bash
+uv run plr-mcp-second-plate
+```
+
+This takes under a minute and runs 2 simulated plates over MCP. Add
+`--lose-reply` to lose the reply to a move, or `--assay camp --plate 8` to pick
+a plate.
+
+![Row J in the simulated assay. On plate 1 the response is still rising at the 100 nM top dose, so no midpoint is reported. On plate 31, with doses 64-fold higher, the curve levels off and the midpoint is 54.7 nM.](docs/second_plate.svg)
+
+- **Plate 1: a curve is still rising.** Row J's response reaches 0.49 at 100 nM
+  and is still climbing. The fit says 48 nM, but that is not reported. The rule
+  also flags row P, which is flat so far. Both rows move to a 6.4 uM top dose,
+  which starts 3 wells earlier in the same 4-fold series. Through the MCP
+  server, 180 liquid-handling moves make both series. On the second plate,
+  **row J levels off with a midpoint of 54.7 nM** (the simulator's hidden value
+  is 46.5 nM). Row P shows no response, so it is dropped.
+- **Plate 21: the controls fail.** Nothing on it counts: no midpoint is
+  reported, no doses move and no liquid is sent. The plate is repeated once, at
+  the same doses.
+- **A lost reply (`--lose-reply`).** The run goes on hold, the check is refused
+  and no second-plate midpoint is reported. The 10 midpoints that `decide`
+  returned for plate 1 still stand.
+
+**The check compares the run record with the plan, move by move.** The rule
+goes in the record first, then the decision, then the moves, each with its own
+`action_id`. The check refuses unless exactly the planned moves ran, in 1
+server session. Then it replays those recorded moves on the planned starting
+wells to work out the doses. The rule, the decision, the moves and the check are
+in 1 hash chain, in the order they happened.
+
+**What the check cannot see:** nothing records how the wells were loaded or how
+the assay plate was made from the new doses, and nothing measures a volume. A
+mistake there can end in a wrong midpoint
+([limits](docs/expert-calls.md#limits)).
+
+**A step also refuses:**
+
+- a plate whose signal goes the wrong way, because it may have been turned
+  around in the reader (its controls would still pass);
+- a new series in a run directory that already has liquid-handling calls, so it
+  may have used tips or wells;
+- moves made on another server's deck;
+- a card or code that changed after the run was opened.
+
+**Was the second plate worth it?** Of 30 simulated IP-1 plates, 28 pass their
+controls. On those, the rule flags 37 rows on 22 plates. A midpoint is right if
+it is within 2-fold of the simulator's hidden value:
+
+| What you do with the 37 flagged rows | Second plates | Midpoints reported | Right | Wrong |
+|---|---|---|---|---|
+| Move the doses 64-fold and run a second plate (the rule) | 22 | 18 | 18 | 0 |
+| Run a second plate at the same doses, judged by the rule | 22 | 10 | 10 | 0 |
+| Run a second plate at the same doses, and report the fit if it is inside the doses | 22 | 13 | 12 | 1 |
+| Run no second plate, and report the first fit if it is inside the doses | 0 | 17 | 12 | 5 |
+| Run no second plate, and report every first fit | 0 | 37 | 13 | 24 |
+
+Moving the doses gives 18 of the 37 rows a midpoint. Of the rest, 12 were
+correctly called no response (under half the reference response), and 7 were on
+second plates whose controls failed.
+
+The 2 "inside the doses" choices are the fair comparisons. They can report a
+midpoint up to the 100 nM top dose. The rule stops at a third of it (33 nM), so
+when it judges the same doses, it can report little. Reporting every first fit
+gives the most wrong midpoints: of its 24 wrong ones, 19 are above the top
+dose. Of those, 12 are flat rows, where a midpoint means little. Across all 3
+simulated assays (95 rows), the rule gives 67 right and 0 wrong. Fits inside the
+doses give 48 and 5 with a second plate at the same doses, and 53 and 9 without
+one. Every first fit gives 64 and 31.
+
+**That is 1 simulated screen.** Over 500 other random draws, 0.2% of the
+midpoints the rule reports for moved rows are wrong. Fits inside the doses are
+wrong 8.6% of the time with a second plate at the same doses, and 15.7% without
+one. Every first fit is wrong 36.5% of the time. In all 500 draws, the rule
+finds more right midpoints than the same doses (scored either way) and than the
+first fit inside the doses. It also makes mistakes on first plates. In the
+published screen, 5 of the 606 midpoints it reports there are wrong, and 32 of
+the 588 rows it drops respond at least half as much as the reference.
+
+[docs/expert-calls.md](docs/expert-calls.md) has the full rule, the read and
+evidence files, every result, the limits, and how to write the next call.
+**Everything here is simulated.** The limits are examples for this simulated
+screen and have not been tested on real plates. The assay and its reader are a
+model, not plr-mcp calls. Filling wells, incubation and moving plates are not
+simulated. Plain code runs the steps, and no AI agent has been tested with the
+tool.
 
 ### Tool semantics
 
@@ -427,11 +534,19 @@ plr_mcp/
   protocols.py validated starlab protocol wrappers (run_pcr_enrichment_round1)
   analysis.py  single-cell RNA-seq pipeline generator
   slice/       the runnable slice: fixtures, retriever, saved plan, runner, CLI
+  expert/      the second-plate call: its card, rule, dose series, simulated
+               assay, comparison, figure and demo
+results/       the second-plate comparison: every flagged row, the scores, the
+               first-plate counts and 500 other random draws
+docs/          hardware bring-up, expert calls and the second-plate figure
 tests/
   test_lab.py              pytest suite, runs on chatterbox (no hardware)
   test_stdio_transport.py  stdio session: 8 transfers, no stray line on stdout
   test_run_record.py       clean stdio, backend lock, run record, action_id rules
   test_slice.py            both slice cases end to end over stdio
+  test_second_plate.py     the second-plate call, from the simulated assay to the demo
+  data/                    values from the author's JavaScript simulation, which
+                           the simulated assay (its Python port) must match
 examples/
   smoke_test.py end-to-end run with no hardware
 evals/

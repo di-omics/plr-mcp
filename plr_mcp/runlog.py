@@ -26,12 +26,15 @@ same action_id) begin() reads the record and decides:
     whose executed is "maybe" or "yes": do not run it; a person must check;
   * any liquid-handling action in the record is uncertain, or failed after it
     may have executed: the run is on hold, so no other call runs either;
+  * the action_id was used for a different call, and that call may have run:
+    refuse it;
   * otherwise (no line for the action_id, or a failed outcome with executed
-    "no"): run it and write the intent line.
+    "no", whatever its arguments were): run it and write the intent line.
 
-A call that is replayed or refused writes no line, so an action_id never has
-more than 1 attempt that may have executed. Action IDs are shared by every
-server started on the same run directory, across sessions and restarts.
+A call that is replayed, or that begin() refuses, writes no line, so an
+action_id never has more than 1 attempt that may have executed. Action IDs are
+shared by every server started on the same run directory, across sessions and
+restarts.
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ if sys.platform != "win32":
     import fcntl
 
 RECORD_FILE = "run_record.jsonl"
+STEP_LOCK_FILE = ".expert_call.lock"
 GENESIS_HASH = "0" * 64
 ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
 _ID_RE = re.compile(ID_PATTERN)
@@ -58,6 +62,9 @@ _ID_RE = re.compile(ID_PATTERN)
 LIQUID_TOOLS = frozenset(
     {"plr_transfer", "plr_aspirate", "plr_dispense", "plr_pick_up_tips", "plr_drop_tips"}
 )
+# Tools that take an action_id and move nothing. An unfinished attempt of one blocks
+# only its own action_id.
+STILL_TOOLS = frozenset({"plr_expert_call"})
 
 
 class RecordBroken(RuntimeError):
@@ -240,8 +247,14 @@ class ActionView:
         return self.state == "not_seen" or (self.state == "failed" and self.executed == "no")
 
     @property
+    def moves_nothing(self) -> bool:
+        return bool(self.intents) and self.intents[-1].get("tool") in STILL_TOOLS
+
+    @property
     def holds(self) -> bool:
         """True when a person must check before this action, or the run, goes on."""
+        if self.moves_nothing:
+            return False
         return self.state == "uncertain" or (self.state == "failed" and self.executed != "no")
 
     @property
@@ -350,7 +363,9 @@ class RunLog:
         os.makedirs(self.run_dir, exist_ok=True)
         self.path = os.path.join(self.run_dir, RECORD_FILE)
         self.run_id = check_id(run_id, "run_id") if run_id else f"run-{_stamp()}"
-        self.session = f"{_stamp()}-pid{os.getpid()}"
+        # The random part keeps 2 servers apart even if they start in the same second
+        # with the same process ID, as 2 containers can.
+        self.session = f"{_stamp()}-pid{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self.versions = {
             "plr_mcp": __version__,
             "pylabrobot": getattr(pylabrobot, "__version__", "unknown"),
@@ -395,6 +410,27 @@ class RunLog:
                 finally:
                     os.close(dir_fd)
             yield fd
+        finally:
+            os.close(fd)  # closing the descriptor releases the lock
+
+    @contextmanager
+    def one_step(self) -> Iterator[None]:
+        """Let 1 expert-call step run at a time on this run directory, across servers.
+
+        Hold this from before begin() until finish() returns, so that each step
+        reads every step before it. It locks a file of its own (POSIX flock),
+        not the record, which begin() and finish() lock themselves. Do not wait
+        on anything while holding it: a 2nd step in this server would deadlock.
+        A server that stops releases it. If one is paused during a step, another
+        server that asks for a step answers nothing until the first one goes on.
+        """
+        if sys.platform == "win32":
+            yield
+            return
+        fd = os.open(os.path.join(self.run_dir, STEP_LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
         finally:
             os.close(fd)  # closing the descriptor releases the lock
 
@@ -462,21 +498,28 @@ class RunLog:
                 return Begin("refuse", action_id, message=broken_message(check, self.run_dir))
             lines = check.lines
             view = action_view(lines, action_id)
-            if view.intents:
-                first = view.intents[0]
-                if first.get("tool") != tool or first.get("arguments") != arguments:
+            if view.intents and not view.may_run:  # an attempt that never ran uses up nothing
+                used = view.intents[-1]
+                if used.get("tool") != tool or used.get("arguments") != arguments:
                     return Begin(
                         "refuse",
                         action_id,
                         view=view,
                         message=f"action_id {action_id!r} was already used for a different "
-                        f"call ({first.get('tool')} {first.get('arguments')}); not executed.",
+                        f"call ({used.get('tool')} {used.get('arguments')}); not executed.",
                     )
             if view.state == "completed":
                 return Begin("replay", action_id, view=view)
             if not view.may_run:
                 last = view.intents[-1]
-                if view.state == "uncertain":
+                if view.moves_nothing and view.state == "uncertain":
+                    why = (
+                        f"intent line seq {last.get('seq')} has no outcome line (still running "
+                        "in another server process, or its server stopped). Not executed again. "
+                        "This step moves nothing, so it does not hold the run: use a new "
+                        "action_id."
+                    )
+                elif view.state == "uncertain":
                     why = (
                         f"intent line seq {last.get('seq')} has no outcome line, so the outcome "
                         "is uncertain (still running in another server process, or the reply was "

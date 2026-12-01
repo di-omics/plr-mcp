@@ -103,7 +103,7 @@ def _seqs(value: Any) -> str:
     return ", ".join(str(v) for v in value) if isinstance(value, list) and value else "none"
 
 
-def _rel(path: Path) -> str:
+def relative(path: Path) -> str:
     """The path relative to the working directory when it is inside it."""
     try:
         return str(path.relative_to(Path.cwd())) or "."
@@ -656,7 +656,7 @@ async def run_slice(
 ) -> Tuple[int, List[Dict[str, Any]]]:
     """Run the cases in order. Returns (exit code, verdicts)."""
     out("plr-mcp slice: simulation only (chatterbox); every input is a fictional fixture")
-    out(f"run folder: {_rel(base)}")
+    out(f"run folder: {relative(base)}")
     out()
     verdicts = []
     for i, case in enumerate(cases, start=1):

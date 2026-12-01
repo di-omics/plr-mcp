@@ -39,12 +39,12 @@ def default_runs_root() -> Path:
     return Path.cwd() / "runs"
 
 
-def fresh_run_dir(root: Path, stamp: str) -> Path:
+def fresh_run_dir(root: Path, stamp: str, prefix: str = "slice") -> Path:
     """A new folder under root, never one another invocation already took."""
     root.mkdir(parents=True, exist_ok=True)
     n = 1
     while True:
-        base = root / (f"slice-{stamp}" if n == 1 else f"slice-{stamp}-{n}")
+        base = root / (f"{prefix}-{stamp}" if n == 1 else f"{prefix}-{stamp}-{n}")
         try:
             base.mkdir()
             return base
