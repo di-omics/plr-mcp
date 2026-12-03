@@ -876,7 +876,7 @@ async def run_pcr_enrichment_round1(
             description="deck assigns the deck and moves no liquid; pcr1-mm also runs the "
             "operator-owned external transfer. On star both modes run PyLabRobot's full STAR "
             "setup, which moves the channels and the iSWAP, and every run ends by parking the "
-            "iSWAP."
+            "iSWAP (a cancelled call parks nothing and only closes its link)."
         ),
     ] = "deck",
     return_tips: Annotated[
@@ -907,8 +907,9 @@ async def run_pcr_enrichment_round1(
     only the operator may approve it). mode: 'deck' assigns the deck and moves
     no liquid; 'pcr1-mm' also runs the external run card's transfer. On star
     both modes run PyLabRobot's full STAR setup, which moves the channels and
-    the iSWAP, and every run ends by parking the iSWAP. return_tips True is
-    observation only; False discards (production).
+    the iSWAP, and every run ends by parking the iSWAP (a cancelled call parks
+    nothing and only closes its link). return_tips True is observation only;
+    False discards (production).
 
     On star this tool, not the script, opens a new connection to the STAR and
     hands it to the script. Right before it connects, after the script has

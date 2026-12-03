@@ -101,13 +101,12 @@ stderr.
 Claude Code reads the safety rules in [`CLAUDE.md`](CLAUDE.md) when it is
 opened in this repo. The server also sends a short version of them as its MCP
 `instructions`: call `plr_setup_deck` before any liquid-handling tool (on a
-STAR, `plr_connect_check` works only before it), never report a `simulated` value
-as a measurement, give every liquid-handling call (the PCR protocol run
+STAR, `plr_connect_check` works only before it), never report a `simulated`
+value as a measurement, give every liquid-handling call (the PCR protocol run
 included) its own `action_id`, never resend an uncertain move under a new ID,
 stop when the run is on hold, and never set `home=true` or `confirm=true`
-unless the operator asks. Not every
-client shows server instructions to its model, so give your own agent the
-rules in `CLAUDE.md` too.
+unless the operator asks. Not every client shows server instructions to its
+model, so give your own agent the rules in `CLAUDE.md` too.
 
 ### Claude Code
 
