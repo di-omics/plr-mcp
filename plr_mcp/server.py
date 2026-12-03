@@ -72,7 +72,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import schemas
+from . import __version__, schemas
 from .analysis import generate_analysis
 from .expert.second_plate import READ_PATTERN, CallRefused, run_step
 from .lab import Lab, LabNotReady
@@ -88,7 +88,19 @@ from .runlog import (
     new_action_id,
 )
 
-mcp = FastMCP("pylabrobot")
+mcp = FastMCP(
+    "plr-mcp",
+    instructions=(
+        "plr-mcp drives PyLabRobot lab instruments. Call plr_setup_deck first. Every instrument "
+        "result has `simulated`; true means no instrument is attached, so never report it as a "
+        "measurement. Give every liquid-handling call its own action_id that names the move and "
+        "the plate. If a call gets no reply, call plr_action_status with the same action_id, and "
+        "never send the move again under a new ID. If a result says the run is on hold, stop and "
+        "ask a person. Never set home=true or confirm=true unless the operator asks you to."
+    ),
+)
+# Report this package's version, not the MCP SDK's, in the initialize reply.
+mcp._mcp_server.version = __version__
 
 # A PyLabRobot well range: a single well (A1), a full or partial column
 # (A1:H1, A1:D1). Kept deliberately loose on plate size (rows A-Z, 1-2 digit
@@ -97,8 +109,12 @@ mcp = FastMCP("pylabrobot")
 _WELL_RANGE = r"^[A-Za-z]{1,2}\d{1,2}(:[A-Za-z]{1,2}\d{1,2})?$"
 
 _backend = os.environ.get("PLR_MCP_BACKEND", "chatterbox").strip().lower()
-# Back-compat: PLR_MCP_SIMULATE=0 used to mean "real hardware" (liquid handler).
-if os.environ.get("PLR_MCP_SIMULATE", "1").strip().lower() in ("0", "false", "no", "off"):
+# Back-compat: PLR_MCP_SIMULATE=0 used to mean "real hardware" (liquid handler). It applies
+# only when PLR_MCP_BACKEND is not set, so an explicit backend always wins and a stale export
+# cannot turn a server meant for simulation into one on hardware.
+if "PLR_MCP_BACKEND" not in os.environ and os.environ.get(
+    "PLR_MCP_SIMULATE", "1"
+).strip().lower() in ("0", "false", "no", "off"):
     _backend = "star"
 _host = os.environ.get("PLR_MCP_OT2_HOST")
 
@@ -586,7 +602,13 @@ async def transfer(
     ],
     tips: Annotated[
         Optional[str],
-        Field(pattern=_WELL_RANGE, description="Tip range; defaults to A1..(n)1 for n wells."),
+        Field(
+            pattern=_WELL_RANGE,
+            description=(
+                "Tip range; defaults to A1..(n)1 for n wells. Tips go back to the same spots, so "
+                "the default reuses them on every call: pass an unused column for fresh tips."
+            ),
+        ),
     ] = None,
     action_id: _ACTION_ID = None,
 ) -> schemas.TransferResult:
@@ -734,7 +756,7 @@ async def heater_shaker(
     annotations=ToolAnnotations(
         title="Generate analysis pipeline",
         readOnlyHint=False,
-        destructiveHint=False,
+        destructiveHint=True,  # overwrites files of the same names in out_dir
         idempotentHint=True,
         openWorldHint=False,
     ),
@@ -831,8 +853,8 @@ async def run_pcr_enrichment_round1(
     PLR_MCP_BACKEND=star, and requires confirm=True (human-gated: it homes the
     arm and moves liquid). mode: 'deck' assigns the deck only; 'pcr1-mm' runs the
     external run card's transfer. return_tips True is observation only; False
-    discards (production). Set PLR_MCP_STARLAB_DIR to the starlab_live checkout
-    (on starpi, the on-Pi path)."""
+    discards (production). Set PLR_MCP_STARLAB_DIR to the folder that holds
+    your validated script."""
     arguments = dict(
         backend=backend, mode=mode, return_tips=return_tips, tip_col=tip_col, confirm=confirm
     )

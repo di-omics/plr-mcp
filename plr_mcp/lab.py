@@ -130,7 +130,7 @@ class Lab:
 
     def _require_lh(self):
         if self.lh is None:
-            raise LabNotReady("Deck not set up. Call setup_deck first.")
+            raise LabNotReady("Deck not set up. Call plr_setup_deck first.")
 
     def _require_plate(self):
         if self.plate is None or self.tips is None:
@@ -144,7 +144,7 @@ class Lab:
         # backends must be homed by an explicit setup_deck(home=True) first.
         if self.backend != "chatterbox" and not self._homed:
             raise LabNotReady(
-                "Instrument is connected but NOT homed. Call setup_deck with "
+                "Instrument is connected but NOT homed. Call plr_setup_deck with "
                 "home=true on a physically clear deck before any liquid-handling "
                 "move."
             )
@@ -448,7 +448,7 @@ class Lab:
                     notes.append(
                         "connected without motion (identify only); the arm is NOT "
                         "homed. Liquid-handling tools are blocked until you call "
-                        "setup_deck with home=true on a physically clear deck."
+                        "plr_setup_deck with home=true on a physically clear deck."
                     )
                 else:
                     # ot2/evo have no zero-motion connect here, and their setup()

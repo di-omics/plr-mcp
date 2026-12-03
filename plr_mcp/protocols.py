@@ -1,13 +1,13 @@
 """Run validated starlab protocol scripts as MCP tools.
 
 These wrappers do NOT reimplement any protocol. They import the operator's
-existing, hardware-validated scripts (from the plr-tested starlab_live tree) and
+existing, hardware-validated scripts (kept outside this repository) and
 call the script's own protocol functions under a selectable backend. Biological
 parameters remain operator-owned in that external run card; this package does
 not bundle or infer them.
 
-Point PLR_MCP_STARLAB_DIR at the starlab_live directory. On starpi that is the
-on-Pi plr-tested checkout, where a 'star' backend drives the real instrument.
+Point PLR_MCP_STARLAB_DIR at the folder that holds the script. On the computer
+attached to the instrument, a 'star' backend drives the real liquid handler.
 """
 
 from __future__ import annotations
@@ -38,8 +38,8 @@ def _load_script(filename: str) -> Any:
     path = os.path.join(starlab_dir(), filename)
     if not os.path.exists(path):
         raise ScriptNotFound(
-            f"validated script not found at {path}. Set PLR_MCP_STARLAB_DIR to your "
-            "plr-tested starlab_live directory (on starpi, the on-Pi checkout)."
+            f"validated script not found at {path}. Set PLR_MCP_STARLAB_DIR to the "
+            "folder that holds your validated script."
         )
     spec = importlib.util.spec_from_file_location("starlab_pcr_enrichment_round1", path)
     if spec is None or spec.loader is None:
