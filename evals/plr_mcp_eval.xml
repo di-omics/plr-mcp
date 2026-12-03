@@ -5,7 +5,8 @@
   Each question is answerable by an MCP client driving this server on the
   default chatterbox (simulation) backend - no hardware, no external starlab
   scripts, no network. Answers are deterministic and stable, so they can be
-  checked by string comparison. Questions are independent and non-destructive
+  checked by string comparison, with numbers compared by value (42 and 42.0
+  match). Questions are independent and non-destructive
   (chatterbox performs no motion).
 
   Point your eval harness at the server (`plr-mcp`) and score the agent's answer
@@ -25,11 +26,11 @@
     <answer>Cor_96_wellplate_360ul_Fb</answer>
   </qa_pair>
   <qa_pair>
-    <question>On the default simulation backend, set up the deck. What is the class name of the deck that the chatterbox backend builds?</question>
-    <answer>STARLetDeck</answer>
+    <question>On the default simulation backend, set up the deck. What deck class name does the setup tool report in its deck field?</question>
+    <answer>HamiltonSTARDeck</answer>
   </qa_pair>
   <qa_pair>
-    <question>The transfer tool performs a single head pass. With the default 8-channel head, what is the maximum number of wells one transfer call can move at once?</question>
+    <question>The transfer tool performs a single head pass. With the default 8-channel head, what is the maximum number of wells 1 transfer call can move at once?</question>
     <answer>8</answer>
   </qa_pair>
   <qa_pair>
@@ -37,7 +38,7 @@
     <answer>true</answer>
   </qa_pair>
   <qa_pair>
-    <question>The plate-reader tool supports three modes. Which mode uses both an excitation wavelength and an emission wavelength?</question>
+    <question>The plate-reader tool supports 3 modes. Which mode uses both an excitation wavelength and an emission wavelength?</question>
     <answer>fluorescence</answer>
   </qa_pair>
   <qa_pair>

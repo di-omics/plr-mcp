@@ -1,12 +1,14 @@
 # Evaluations
 
-`plr_mcp_eval.xml` is a small agent-usability suite: can an MCP client actually
-drive this server to answer realistic questions?
+`plr_mcp_eval.xml` holds 10 questions about this server's defaults and tool
+schemas, each answered by driving it on the default chatterbox backend. No
+agent's score is reported here yet.
 
 Every question is answerable on the default **chatterbox** (simulation) backend,
 with no hardware, no external starlab scripts, and no network. Answers are
 deterministic and stable, so an eval harness can score the agent's answer
-against `<answer>` by string comparison.
+against `<answer>` by string comparison, with numbers compared by value (42 and
+42.0 match).
 
 Format (per the MCP server-building guide):
 

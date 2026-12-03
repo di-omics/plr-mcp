@@ -124,11 +124,11 @@ was changed. Evidence is never overwritten with something else.
 
 **If a reply to a move is lost,** ask `plr_action_status`. If the move has no
 recorded outcome, or failed after it may have run, the run is on hold like any
-other, and no step runs until a person has looked (see the README's run record
-section). If its outcome is recorded, there is no hold. But if the server
-stopped before the last move, its deck is gone and the series cannot be
-finished. Midpoints that a completed step returned still stand if a move puts
-the run on hold later. If `chain_ok` is false, the record was changed or
+other, and no step runs until a person has looked (see [the run
+record](run-record.md)). If its outcome is recorded, there is no hold. But if
+the server stopped before the last move, its deck is gone and the series cannot
+be finished. Midpoints that a completed step returned still stand if a move
+puts the run on hold later. If `chain_ok` is false, the record was changed or
 damaged: report nothing from it until a person has checked it.
 
 **If a move is refused before it runs** (`failed`, `executed: no`), such as a
@@ -341,11 +341,12 @@ a real lab.
 - **The check trusts how the assay plate was made.** Nothing records which
   wells it was made from, and the check does not compare the 2 plates where
   their doses overlap. So a mix-up can settle on a wrong midpoint. These counts
-  come from making the same mistake on every second plate in the published
-  screen. If every well is 1 off, so every dose is 4-fold too weak, all 66
-  midpoints it reports are wrong, and 36 of the 51 plates settle with a wrong
-  one. If every plate is made from the first plate's doses, all 18 midpoints it
-  reports are 33 to 70-fold too high, and 6 plates settle with a wrong one.
+  come from making the same mistake on every second plate in the simulated
+  screen (draw 0). If every well is 1 off, so every dose is 4-fold too weak,
+  all 66 midpoints it reports are wrong, and 36 of the 51 plates settle with a
+  wrong one. If every plate is made from the first plate's doses, all 18
+  midpoints it reports are 33 to 70-fold too high, and 6 plates settle with a
+  wrong one.
 - **The model favors the fit.** Its curves have the same S shape the fit
   assumes, start at vehicle and never go above 1.05 times the reference. Real
   curves will be harder. Even without noise, a curve with a slope of 0.5 or less

@@ -2,15 +2,16 @@
 
 An MCP server that exposes PyLabRobot (liquid handler, plate reader,
 thermocycler, heater-shaker) as tools. It ships in **simulation** by default and
-can drive real instruments. Some tools **move a physical arm and liquid**, so
-read the safety rules before doing anything on a non-`chatterbox` backend.
+is built to drive real liquid handlers, though no run on hardware is reported
+yet. Some tools **move a physical arm and liquid**, so read the safety rules
+before doing anything on a non-`chatterbox` backend.
 
 ## Safety rules (read first)
 
 1. **Simulation is the default and the safe place to work.** The `chatterbox`
    backend performs no motion. Do everything you can there first.
-2. **`simulated: true` is NOT a measurement.** Every tool result carries a
-   `simulated` flag. If it is true, the numbers came from a stub with no
+2. **`simulated: true` is NOT a measurement.** Every instrument result carries
+   a `simulated` flag. If it is true, the numbers came from a stub with no
    instrument attached -- never report them as real data.
 3. **Never call a destructive tool on real hardware until it is homed.** On
    `star`/`ot2`/`evo`, liquid-handling tools stay blocked until
@@ -19,7 +20,7 @@ read the safety rules before doing anything on a non-`chatterbox` backend.
 4. **Real protocol runs are human-gated.** `plr_run_pcr_enrichment_round1` on `star`
    refuses to run without `confirm=true`. Do not set `confirm=true` yourself --
    ask the operator to, with a person watching the deck.
-5. **One driver on the USB at a time.** The server tears down a link before
+5. **1 driver on the USB at a time.** The server tears down a link before
    opening another. Don't spawn a second process against the same instrument.
 6. Tool annotations encode this: `readOnlyHint` tools are safe probes;
    `destructiveHint` tools can move hardware. Respect them.
@@ -102,7 +103,8 @@ read the safety rules before doing anything on a non-`chatterbox` backend.
 This repo ships `.mcp.json`, so opening it in Claude Code prompts you to enable
 the **`plr`** server (approve once; check `/mcp` or `claude mcp list`). Tools
 then appear prefixed **`plr_`** (e.g. `plr_aspirate`). `.mcp.json` pins
-`PLR_MCP_BACKEND=chatterbox`, so the server starts in simulation, and sets
+`PLR_MCP_BACKEND=chatterbox`, so the server starts in simulation (an explicit
+`PLR_MCP_BACKEND` wins over the older `PLR_MCP_SIMULATE`), and sets
 `PLR_MCP_RUN_DIR=runs/agent` (relative to the directory the server starts in),
 so state-changing calls are written to a git-ignored run record shared by
 every session started from the repo root (rule 8 says how a person unblocks
@@ -136,8 +138,9 @@ Motion -- destructive on real hardware:
   `recorded_by`.
 - `plr_thermocycler`, `plr_heater_shaker` -- block/lid and temp/shake control.
   Their `status` action only reads: it writes no record line and works on hold.
-- `plr_run_pcr_enrichment_round1` -- runs the operator's **validated** starlab PCR1 script
-  (not a reimplementation); `star` needs `confirm=true`.
+- `plr_run_pcr_enrichment_round1` -- runs the operator's own **validated** PCR1
+  script from `PLR_MCP_STARLAB_DIR` (not in this repo, not a reimplementation);
+  on `star` both modes need `confirm=true` and move the arm.
 
 Expert calls -- write evidence files and the run record, move nothing:
 
@@ -160,23 +163,25 @@ Expert calls -- write evidence files and the run record, move nothing:
 
 Codegen -- writes files, no hardware:
 
-- `plr_generate_analysis_pipeline` -- tool-agnostic, UMI-aware single-cell RNA-seq workflow hooks.
+- `plr_generate_analysis_pipeline` -- tool-agnostic, UMI-aware single-cell
+  RNA-seq workflow hooks; overwrites files of the same names in `out_dir`.
 
 ## Real-hardware bring-up ladder
 
 Follow in order; don't skip: (1) clean `chatterbox` dry-run of the steps; (2)
 `plr_connect_check` on the target backend to prove the link with no motion; (3)
 `plr_setup_deck(home=true)` on a **clear** deck (human-confirmed); (4) the
-liquid-handling steps with a person watching. For PCR1: `mode='deck'`
-(assignment only) -> then `confirm=true` for the real transfer. See
-`docs/hardware-bringup.md`.
+liquid-handling steps with a person watching. For PCR1 on `star`:
+`mode='deck'` first (no liquid, but connecting moves the arm), then
+`mode='pcr1-mm'` for the transfer. Both need `confirm=true`, which a person
+sets, never you (safety rule 4). See `docs/hardware-bringup.md`.
 
 ## Architecture (where to change things)
 
 - `plr_mcp/lab.py` -- the stateful PyLabRobot wrapper. **All real instrument
   calls live here.** Safety logic (zero-motion connect, home gating, teardown)
   is here; preserve it.
-- `plr_mcp/server.py` -- thin FastMCP layer: one tool per `Lab` method, with
+- `plr_mcp/server.py` -- thin FastMCP layer: 1 tool per `Lab` method, with
   name, annotations, input constraints, and a typed return. No hardware logic.
 - `plr_mcp/schemas.py` -- `TypedDict` output shapes (the tools' `outputSchema`).
 - `plr_mcp/runlog.py` -- the append-only, hash-chained run record
@@ -185,7 +190,7 @@ liquid-handling steps with a person watching. For PCR1: `mode='deck'`
   the intent line, runs the call, and writes the outcome line.
 - `plr_mcp/slice/` -- the runnable slice (`uv run plr-mcp-slice`): fictional
   fixtures, a keyword retriever, a saved deterministic plan (no LLM), and a
-  runner that drives this server over stdio. See the README.
+  runner that drives this server over stdio. See `docs/slice.md`.
 - `plr_mcp/expert/` -- the second-plate call behind `plr_expert_call`
   (`uv run plr-mcp-second-plate`): `second_plate.json` (the card: the 4 parts,
   limits, doses and volumes), `curves.py` (the fit, the order of the checks and
@@ -196,7 +201,8 @@ liquid-handling steps with a person watching. For PCR1: `mode='deck'`
   `python -m plr_mcp.expert.compare --out results --draws 500` and
   `python -m plr_mcp.expert.figure --out docs/second_plate.svg`, and update the
   text that quotes them.
-- `plr_mcp/protocols.py` -- wrappers that import & run validated starlab scripts.
+- `plr_mcp/protocols.py` -- wrapper that imports and runs the operator's own
+  protocol script.
 - `plr_mcp/analysis.py` -- pipeline-script generator (pure string templating).
 
 ## Conventions
@@ -204,11 +210,12 @@ liquid-handling steps with a person watching. For PCR1: `mode='deck'`
 - **Error model:** raise for invalid arguments / unmet preconditions (unknown
   backend, bad well range, moving before setup/home). Return `ok:false` + a
   `notes` list for expected operational states (hardware unreachable, missing
-  vendor extra, human-gated run). Don't mix the two.
-- **Every result includes `simulated`.** New tools must too.
+  vendor extra, human-gated run). Don't mix the 2.
+- **Every instrument result includes `simulated`.** New instrument tools must
+  too.
 - **Tools are `plr_`-prefixed**, added via `@mcp.tool(name="plr_...",
   annotations=ToolAnnotations(...))`.
-- **Adding a tool = four edits:** a `Lab` method (real work) -> a thin
+- **Adding a tool = 4 edits:** a `Lab` method (real work) -> a thin
   `server.py` tool (name + annotations + typed return) -> a `schemas.py` result
   TypedDict -> a `tests/test_lab.py` test on `chatterbox`.
   A state-changing tool also runs through `_recorded`, and its result

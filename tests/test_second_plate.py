@@ -252,7 +252,7 @@ def test_the_readme_and_the_page_quote_the_scores(flagged):
         ),
         ("first_fit", "Run no second plate, and report every first fit"),
     ):
-        got = scores["ip1", choice]
+        got = scores["all", choice]
         cells = ("second_plates", "midpoints_reported", "within_2_fold", "over_2_fold_off")
         assert f"| {text} | {' | '.join(str(got[c]) for c in cells)} |" in readme
     header, names = ["What you do with each flagged row"], {**demo.NAMES, "all": "All"}
@@ -343,16 +343,22 @@ def test_the_readme_and_the_page_quote_the_scores(flagged):
     ])  # fmt: skip
     # "all of them needing higher doses": the first fit is at the top edge of every row.
     assert all(r.taken["first_fit"][1] > FIRST_TOP / LIMITS["edge_fold"] for r in flagged)
+    flat_flagged_ip1 = [r for r in flagged if r.assay == "ip1" and r.hidden.response < 0.1]
     quoted(readme, [
-        f"of its {len(off_ip1)} wrong ones, {len(above_ip1)} are above the top dose. Of those, "
-        f"{len(flat_ip1)} are flat rows",
-        f"gives {ip1['moved']['midpoints_reported']} of the {ip1['moved']['flagged_rows']} rows "
-        f"a midpoint. Of the rest, {ip1['moved'][silent]} were correctly called no response",
-        f"and {ip1['moved']['failed_controls']} were on second plates whose controls failed",
-        f"({moved['flagged_rows']} rows), the rule gives {moved[right]} right and "
-        f"{moved[wrong]} wrong. Fits inside the doses give {same_inside[right]} and "
-        f"{same_inside[wrong]} with a second plate at the same doses, and {inside[right]} and "
-        f"{inside[wrong]} without one. Every first fit gives {first[right]} and {first[wrong]}",
+        f"so flat rows get a second series too ({len(flat_flagged_ip1)} of the "
+        f"{ip1['moved']['flagged_rows']} flagged IP-1 rows have a hidden response under 0.1)",
+        f"| What you do with the {moved['flagged_rows']} flagged rows |",
+        f"Against it, {moved['second_plates']} second plates buy {moved[right] - inside[right]} "
+        f"more right midpoints and remove {inside[wrong] - moved[wrong]} wrong ones",
+        f"Of the {moved['flagged_rows'] - moved['midpoints_reported']} rows left without a "
+        f"midpoint, {moved['called_no_response']} stay under half the reference response, "
+        f"{moved['failed_controls']} are on second plates whose controls failed, and "
+        f"{moved['still_open']} goes to a person",
+        f"The {moved[wrong]} wrong is 1 draw of a model that favors the fit",
+        f"IP-1 alone ({ip1['moved']['flagged_rows']} rows on {ip1['moved']['second_plates']} "
+        f"plates) gives {ip1['moved'][right]} right and {ip1['moved'][wrong]} wrong for the "
+        f"rule, against {ip1['first_fit_inside'][right]} and "
+        f"{ip1['first_fit_inside'][wrong]} for the fair baseline",
     ])  # fmt: skip
 
 
@@ -411,9 +417,9 @@ def test_the_text_quotes_the_rules_mistakes_on_first_plates(screen):
         f"{got['second_plates']}",
     ])  # fmt: skip
     quoted(readme, [
-        f"Of {ip1['plates']} simulated IP-1 plates, "
-        f"{ip1['plates'] - ip1['plates_failed_controls']} pass their controls. On those, the "
-        f"rule flags {ip1['flagged']} rows on {ip1['second_plates']} plates",
+        f"In the simulated screen ({len(sim_assay.ASSAYS)} assays, {got['plates']} first "
+        f"plates, {passed} with passing controls), the rule flags {got['flagged']} rows on "
+        f"{got['second_plates']} plates",
         f"{len(off)} of the {got['midpoints_reported']} midpoints it reports there are wrong, "
         f"and {len(missed)} of the {got['called_no_response']} rows it drops respond",
     ])  # fmt: skip
