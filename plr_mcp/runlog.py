@@ -35,6 +35,11 @@ A call that is replayed, or that begin() refuses, writes no line, so an
 action_id never has more than 1 attempt that may have executed. Action IDs are
 shared by every server started on the same run directory, across sessions and
 restarts.
+
+In 1 server, a call that begin() let run may then wait its turn on the liquid
+handler. When its turn comes, hold_reason() reads the record again: if the run
+went on hold meanwhile, the call runs nothing, and its outcome line says
+executed "no".
 """
 
 from __future__ import annotations
@@ -562,6 +567,21 @@ class RunLog:
             )
         self._in_flight.add(action_id)
         return Begin("run", action_id, intent=intent)
+
+    def hold_reason(self) -> Optional[str]:
+        """Read the record again under the lock: why no call may run now, or None.
+
+        For a call that begin() let run and that then waited its turn on the
+        liquid handler: a call that ran meanwhile may have put the run on hold,
+        or the record may no longer verify. As in begin(), the calls this
+        server is running are left out.
+        """
+        with self._locked():
+            check = check_record(self._read())
+        if not check.chain_ok:
+            return broken_message(check, self.run_dir)
+        held = holding(check.lines, ignore=self._in_flight)
+        return hold_message(held, self.run_dir) if held else None
 
     def finish(
         self,

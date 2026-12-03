@@ -30,6 +30,8 @@ simulation-only fault for demos and tests (see sim_fault_mode).
 Turns: the MCP SDK runs requests concurrently, so the calls that use the liquid
 handler (the liquid-handling tools, setup_deck, the PCR run and connect_check)
 take turns on 1 lock, and none can close or reopen the STAR link under another.
+When its turn comes, a recorded call checks the hold again, so a call that
+waited behind one that put the run on hold runs nothing.
 
 Expert calls: plr_expert_call applies a scientist's written rule to a simulated
 plate read and puts the rule, the decision and the check in the same record.
@@ -273,14 +275,17 @@ async def _recorded(
     Without PLR_MCP_RUN_DIR this only awaits the call (taking its turn on the
     liquid handler, as below). With it: decide from the record (run, replay, or
     refuse), write the intent line, wait for the liquid handler if the call uses
-    it, run, write the outcome line. `liquid` marks the liquid-handling tools:
-    their commands go through the adapter's device record, which tells a failure
-    before any command reached the backend (executed "no") from one after
-    (executed "maybe"). `still` marks a tool that moves nothing, so any failure
-    of it is executed "no". A call that ends before its turn came ran nothing,
-    so it is executed "no" too.
+    it, run, write the outcome line. When its turn comes, a call that waited
+    checks the hold again: a call that ran meanwhile may have put the run on
+    hold. `liquid` marks the liquid-handling tools: their commands go through
+    the adapter's device record, which tells a failure before any command
+    reached the backend (executed "no") from one after (executed "maybe").
+    `still` marks a tool that moves nothing, so any failure of it is executed
+    "no". A call that ends before its turn came, or that the hold stops when it
+    comes, ran nothing, so it is executed "no" too.
     """
-    turn = _LIQUID_HANDLER if liquid or tool in _HANDLER_TOOLS else nullcontext()
+    uses_handler = liquid or tool in _HANDLER_TOOLS
+    turn = _LIQUID_HANDLER if uses_handler else nullcontext()
     if RUNLOG is None:
         async with turn:
             return await call(action_id)
@@ -307,6 +312,10 @@ async def _recorded(
         async with turn:
             lab = LAB  # read again: another call may have replaced LAB while this one waited
             first_entry = len(lab.device_log)
+            # A call that ran while this one waited may have put the run on hold.
+            held = RUNLOG.hold_reason() if uses_handler else None
+            if held:
+                raise RuntimeError(held)
             started = True
             result = await call(aid)
     except BaseException as exc:

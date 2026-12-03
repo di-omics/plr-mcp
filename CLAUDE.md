@@ -201,8 +201,8 @@ sets, never you (safety rule 4). See `docs/hardware-bringup.md`.
 - `plr_mcp/runlog.py` -- the append-only, hash-chained run record
   (`PLR_MCP_RUN_DIR/run_record.jsonl`) and the `action_id` rules. In
   `server.py`, every state-changing tool runs through `_recorded`, which writes
-  the intent line, waits its turn if the call uses the liquid handler (1 lock),
-  runs the call, and writes the outcome line.
+  the intent line, waits its turn if the call uses the liquid handler (1 lock)
+  and then checks the hold again, runs the call, and writes the outcome line.
 - `plr_mcp/slice/` -- the runnable slice (`uv run plr-mcp-slice`): fictional
   fixtures, a keyword retriever, a saved deterministic plan (no LLM), and a
   runner that drives this server over stdio. See `docs/slice.md`.

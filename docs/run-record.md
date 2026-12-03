@@ -67,7 +67,10 @@ under a new ID; a completed `action_id` still replays, and the read-only tools
 (and the thermocycler and heater-shaker `status` actions) still work. The same
 happens when the hash chain does not verify, and then even a completed
 `action_id` is refused: an edited record no longer proves that each action ran
-at most once, so the server fails closed. `plr_run_log`
+at most once, so the server fails closed. In 1 server, the calls that use the
+liquid handler take turns, and a call that waited reads the record again when
+its turn comes: if the run went on hold while it waited, it runs nothing, and
+its outcome line says `failed` with `executed: no`. `plr_run_log`
 and `plr_action_status` report `hold` and `held_by`, and the refusal names the
 run directory. There is no tool to clear a hold yet. After a person checks the
 plate, they move the run directory aside (or point `PLR_MCP_RUN_DIR` at a new
@@ -80,8 +83,9 @@ across a server restart and when 2 calls with the same `action_id` arrive
 close together. Action IDs are shared by every session and restart on the
 same run directory, so an ID must be unique to 1 move on 1 plate: reusing
 yesterday's ID replays yesterday's result and moves nothing. A call that is
-replayed, or that these rules refuse, writes no line, so the record shows how
-many attempts of an action may have executed (at most 1). The chain catches edited, removed,
+replayed, or that these rules refuse before its intent line, writes no line, so
+the record shows how many attempts of an action may have executed (at most 1).
+The chain catches edited, removed,
 reordered or inserted lines, and lines made unreadable anywhere, but not whole
 lines removed from the end, nor a record rewritten from some line to the end
 with freshly computed hashes: the hashes use no secret key, and nothing outside

@@ -380,6 +380,43 @@ def test_calls_that_use_the_liquid_handler_take_turns(recorded, tmp_path, monkey
     assert (status["state"], status["executed"], status["hold"]) == ("failed", "no", False)
 
 
+def test_a_call_that_waited_is_refused_if_the_run_went_on_hold(recorded, tmp_path, monkeypatch):
+    """A move or a deck setup queued behind a PCR run that fails part-way never runs."""
+    monkeypatch.setattr(recorded, "_LIQUID_HANDLER", asyncio.Lock())  # bound to this test's loop
+    scripts = pcr_script(tmp_path, "await asyncio.sleep(0.5); raise RuntimeError('part-way')")
+    monkeypatch.setenv("PLR_MCP_STARLAB_DIR", str(scripts))
+
+    async def go():
+        call = recorded.mcp.call_tool
+        await call("plr_setup_deck", {})
+        await call("plr_pick_up_tips", {"wells": "A1:H1", "action_id": "tips-1"})
+        handler = recorded.LAB.lh
+        pcr = asyncio.create_task(call(PCR, {"mode": "pcr1-mm", "action_id": "pcr-1"}))
+        await asyncio.sleep(0.1)  # the PCR run has the liquid handler
+        move = call("plr_aspirate", {"wells": "A1:H1", "volume": 10, "action_id": "asp-1"})
+        setup = call("plr_setup_deck", {})
+        return handler, await asyncio.gather(pcr, move, setup, return_exceptions=True)
+
+    handler, (pcr_result, move_result, setup_result) = run(go())
+    assert isinstance(pcr_result, ToolError) and "part-way" in str(pcr_result)
+    for refused in (move_result, setup_result):
+        assert isinstance(refused, ToolError) and "on hold" in str(refused)
+    assert recorded.LAB.lh is handler  # the deck was not set up again
+    # Both were let in while the PCR run was under way; neither ran once it held the run.
+    lines = read_lines(tmp_path / RECORD_FILE)[4:]
+    assert [(ln["tool"], ln["phase"], ln["status"], ln["executed"]) for ln in lines] == [
+        (PCR, "intent", "started", "no"),
+        ("plr_aspirate", "intent", "started", "no"),
+        ("plr_setup_deck", "intent", "started", "no"),
+        (PCR, "outcome", "failed", "maybe"),
+        ("plr_aspirate", "outcome", "failed", "no"),
+        ("plr_setup_deck", "outcome", "failed", "no"),
+    ]
+    status = run(recorded.mcp.call_tool("plr_action_status", {"action_id": "asp-1"}))[1]
+    assert (status["state"], status["executed"]) == ("failed", "no")
+    assert status["held_by"] == ["pcr-1"] and status["device_record"] == []
+
+
 def test_a_dry_run_on_a_star_server_is_recorded_as_chatterbox(recorded, tmp_path, monkeypatch):
     """The record names the backend a call ran on, not only the server's."""
     monkeypatch.setattr(recorded, "SERVER_BACKEND", "star")
