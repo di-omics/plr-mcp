@@ -15,7 +15,7 @@ Beyond wrapping PyLabRobot, it adds 2 things:
   (`PLR_MCP_RUN_DIR`), give each liquid-handling call an `action_id` and reuse
   it if you retry. A completed ID is replayed from the record and moves
   nothing. An ID with an intent line but no outcome line (for example, the
-  server stopped before it could reply) puts the whole run on hold: no
+  server stopped before it recorded the outcome) puts the whole run on hold: no
   state-changing call runs, under any ID, until a person checks the plate and
   starts a new run directory. The record is append-only and hash-chained
   ([details](#run-record-and-action-ids)).
@@ -100,17 +100,22 @@ stderr.
 
 Claude Code reads the safety rules in [`CLAUDE.md`](CLAUDE.md) when it is
 opened in this repo. The server also sends a short version of them as its MCP
-`instructions`: call `plr_setup_deck` first, never report a `simulated` value
-as a measurement, give every liquid-handling call its own `action_id`, never
-resend an uncertain move under a new ID, stop when the run is on hold, and
-never set `home=true` or `confirm=true` unless the operator asks. Not every
+`instructions`: call `plr_setup_deck` before any liquid-handling tool (on a
+STAR, `plr_connect_check` works only before it), never report a `simulated` value
+as a measurement, give every liquid-handling call (the PCR protocol run
+included) its own `action_id`, never resend an uncertain move under a new ID,
+stop when the run is on hold, and never set `home=true` or `confirm=true`
+unless the operator asks. Not every
 client shows server instructions to its model, so give your own agent the
 rules in `CLAUDE.md` too.
 
 ### Claude Code
 
-This repo ships a project-scoped [`.mcp.json`](.mcp.json), so just open the repo
-in Claude Code and approve the **`plr`** server when prompted (check `/mcp` or
+This repo ships a project-scoped [`.mcp.json`](.mcp.json). It starts the
+`plr-mcp` command, so `plr-mcp` must be on the PATH that Claude Code sees: run
+`pip install -e .` in that environment, or start Claude Code from a shell where
+this repo's `.venv` is activated (the one `uv run` made). Then open the repo in
+Claude Code and approve the **`plr`** server when prompted (check `/mcp` or
 `claude mcp list`). It starts on the `chatterbox` backend. Tools appear
 prefixed `plr_` (for example `plr_aspirate`). `.mcp.json` also sets
 `PLR_MCP_RUN_DIR=runs/agent`, a path relative to the directory the server
@@ -138,7 +143,7 @@ claude mcp add --transport stdio plr --env PLR_MCP_BACKEND=chatterbox PLR_MCP_RU
 
 The first command needs `plr-mcp` on PATH (`pip install -e .`); otherwise use
 the absolute path from `which plr-mcp`, or `-- python -m plr_mcp.server`. The
-second needs only uv.
+second needs only uv and git.
 
 ### Claude Desktop
 
@@ -170,8 +175,8 @@ server is loaded next to others.
 
 | Tool            | What it does |
 |-----------------|--------------|
-| `plr_connect_check` | Pre-flight for a real STAR: open the link, ask the firmware whether it is initialized and which channels hold tips, report the PyLabRobot version, close. Built to make no motion; not yet run on an instrument. On `star` it first closes the server's own link, which drops the deck and the homed state: call it before `plr_setup_deck`, not between moves. See the [hardware bring-up guide](docs/hardware-bringup.md). |
-| `plr_setup_deck`    | Build the liquid handler for the server's backend and, on `chatterbox` and `star`, place a tip rack and a 96-well plate. Call this first. `home=true` homes a real STAR (motion; the deck must be clear). |
+| `plr_connect_check` | Pre-flight for a real STAR: open the link, ask the firmware whether it is initialized and which channels hold tips, report the PyLabRobot version, close. Built to make no motion; not yet run on an instrument. Use it first, before `plr_setup_deck`: after that, on `star`, it opens no link, changes nothing and returns `ok: false` with a note. See the [hardware bring-up guide](docs/hardware-bringup.md). |
+| `plr_setup_deck`    | Build the liquid handler for the server's backend and, on `chatterbox` and `star`, place a tip rack and a 96-well plate. Call this before any liquid-handling tool. `home=true` homes a real STAR (motion; the deck must be clear). |
 | `plr_deck_state`    | List the resources on the deck and the run mode. |
 | `plr_pick_up_tips`  | Pick up tips from the tip rack for a well range (for example `A1:H1`). |
 | `plr_drop_tips`     | Put tips back in the rack at a well range. There is no discard-to-waste tool yet. |
@@ -184,7 +189,7 @@ server is loaded next to others.
 | `plr_expert_call`   | Make a scientist's written call on a plate and record it. Moves nothing; simulated reads only. See [below](#expert-call-when-is-a-second-plate-worth-running). |
 | `plr_run_log`       | Read the run record: its lines (or the last N), whether the hash chain verifies, and where it first breaks. Read-only. |
 | `plr_action_status` | What the run record holds for 1 `action_id` (`not_seen`, `completed`, `failed`, or `uncertain`), plus the commands the adapter in this server process handled for it (`not_sent`, `sent`, `acknowledged`). Read-only. |
-| `plr_run_pcr_enrichment_round1` | Run a protocol script you supply; it is not in this repo, so without your copy the tool returns an error. On `star`, both modes need `confirm=true` and move the arm. See [Wrapping your own protocol script](#wrapping-your-own-protocol-script). |
+| `plr_run_pcr_enrichment_round1` | Run a protocol script you supply; it is not in this repo, so without your copy the tool returns an error. On `star`, both modes need `confirm=true` and move the arm. It takes an `action_id` like a liquid-handling tool. See [Wrapping your own protocol script](#wrapping-your-own-protocol-script). |
 | `plr_generate_analysis_pipeline` | Write 2 template scripts for a single-cell RNA-seq analysis, with empty hooks for your own tools. Not a PyLabRobot call; moves nothing. |
 
 Well ranges use PyLabRobot syntax: a single well `A1`, a column `A1:H1`, or a
@@ -228,8 +233,9 @@ safely:
   well range, moving before `plr_setup_deck`/home) are raised as tool errors.
   Expected operational states a correct call can still hit come back as a
   normal result with a `notes` list to act on: `ok: false` for a missing vendor
-  extra, a human-gated real run awaiting `confirm=true` or a
-  `plr_connect_check` that cannot reach the instrument, and `ok: true` with
+  extra, a human-gated real run awaiting `confirm=true`, or a
+  `plr_connect_check` that cannot reach the instrument or comes after
+  `plr_setup_deck` on `star`, and `ok: true` with
   `connected: false` when `plr_setup_deck` cannot reach the hardware.
 - **Identity and rules.** The server introduces itself as `plr-mcp` with its
   own version, and sends the rules under [Connect a client](#connect-a-client)
@@ -240,9 +246,11 @@ safely:
 Set `PLR_MCP_RUN_DIR` and every state-changing call writes an intent line
 before it runs and an outcome line after, to a hash-chained
 `run_record.jsonl`. The 5 liquid-handling tools (`plr_transfer`,
-`plr_aspirate`, `plr_dispense`, `plr_pick_up_tips`, `plr_drop_tips`) and
-`plr_expert_call` take an optional `action_id`. A liquid-handling call with an
-`action_id` follows these rules (`plr_action_status` shows the state):
+`plr_aspirate`, `plr_dispense`, `plr_pick_up_tips`, `plr_drop_tips`),
+`plr_run_pcr_enrichment_round1` (its script moves liquid too) and
+`plr_expert_call` take an optional `action_id`. A liquid-handling call (the
+PCR protocol run included) with an `action_id` follows these rules
+(`plr_action_status` shows the state):
 
 | State in the record | A call with the same `action_id` | Effect on the run directory |
 |---|---|---|
@@ -462,11 +470,18 @@ instrument, then the transfer with a person watching. On `star`, both
 instrument steps need `confirm=true` and both move the arm: `mode='deck'`
 moves no liquid, but connecting runs PyLabRobot's full STAR setup, which moves
 the channels and the iSWAP (homing them if they need it), and every run ends
-by parking the iSWAP. The transfer runs in the same call, so its tips and
-labware must already be in place. Because the script opens its own connection
-to the STAR, the server first closes its own link (no motion), so only 1
-driver holds the USB; call `plr_setup_deck` again before you use the other
-liquid-handling tools.
+by parking the iSWAP (a cancelled call parks nothing and only closes its
+link). The transfer runs in the same call, so its tips and labware must
+already be in place. On `star` the tool, not the script, opens a new
+connection to the STAR and hands it to the script's functions. Right before it
+connects, once the script has loaded and passed its checks, the server drops
+its own STAR deck and closes its link (no motion), so only 1 driver holds the
+USB. That also ends the server's homed state: the other liquid-handling tools
+stay blocked until a person clears the deck and approves `plr_setup_deck` with
+`home=true` ([bring-up step 3](docs/hardware-bringup.md#3-clear-the-deck-then-home)).
+Give each run its own `action_id`, as for a liquid-handling call: with a run
+record, a run whose outcome was never recorded, or that failed once its
+script was found, holds the run directory for a person.
 
 ## Layout
 

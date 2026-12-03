@@ -144,9 +144,9 @@ class Lab:
         # backends must be homed by an explicit setup_deck(home=True) first.
         if self.backend != "chatterbox" and not self._homed:
             raise LabNotReady(
-                "Instrument is connected but NOT homed. Call plr_setup_deck with "
-                "home=true on a physically clear deck before any liquid-handling "
-                "move."
+                "Instrument is connected but NOT homed. Before any liquid-handling move, "
+                "ask the operator to clear the deck and approve plr_setup_deck with "
+                "home=true (it homes the arm); do not set home=true yourself."
             )
 
     async def _teardown(self) -> None:
@@ -302,7 +302,8 @@ class Lab:
         """Zero-motion pre-flight: open the link, read identity, close.
 
         Proves the server can talk to the real STAR without moving the arm.
-        Safe to run any time. Does not build a deck or load labware.
+        Run it before setup_deck: once this Lab holds a liquid handler, it
+        refuses and changes nothing. Does not build a deck or load labware.
         """
         if self.backend == "chatterbox":
             return {
@@ -320,9 +321,20 @@ class Lab:
                 "simulated": False,
                 "notes": ["plr_connect_check is implemented for the star backend only."],
             }
-        # Release any link a prior setup_deck left open, so this probe never
-        # becomes the second driver on the USB.
-        await self._teardown()
+        if self.lh is not None:
+            # setup_deck already ran, so this server may hold the USB link. Opening
+            # another would put 2 drivers on it, and closing it would drop the deck
+            # and the homed state, so the probe does neither.
+            return {
+                "ok": False,
+                "backend": "star",
+                "simulated": False,
+                "notes": [
+                    "plr_connect_check runs only before plr_setup_deck. This server "
+                    "already set up the deck, so the check opened no link and changed "
+                    "nothing: the deck and the homed state are as they were."
+                ],
+            }
         try:
             from pylabrobot.liquid_handling.backends import STARBackend
 
@@ -447,8 +459,8 @@ class Lab:
                     self._star_reported_initialized = info.get("instrument_initialized")
                     notes.append(
                         "connected without motion (identify only); the arm is NOT "
-                        "homed. Liquid-handling tools are blocked until you call "
-                        "plr_setup_deck with home=true on a physically clear deck."
+                        "homed. Liquid-handling tools stay blocked until the operator "
+                        "clears the deck and approves plr_setup_deck with home=true."
                     )
                 else:
                     # ot2/evo have no zero-motion connect here, and their setup()
@@ -456,8 +468,9 @@ class Lab:
                     connected = False
                     notes.append(
                         f"{self.backend} built but not initialized. home=false does "
-                        f"not move it and does not connect; call plr_setup_deck with "
-                        f"home=true to initialize (this homes the instrument)."
+                        f"not move it and does not connect. plr_setup_deck with "
+                        f"home=true initializes it, which homes the instrument: ask the "
+                        f"operator to clear the deck and approve it."
                     )
             else:
                 # home=true real backend: full setup. This HOMES the instrument.

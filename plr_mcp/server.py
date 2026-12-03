@@ -18,14 +18,18 @@ session.
 
 Run record: set PLR_MCP_RUN_DIR and every state-changing tool call that runs
 writes an intent line and an outcome line to <dir>/run_record.jsonl (see
-runlog.py). The liquid-handling tools take an optional action_id; with a run
-record, an action_id that completed is replayed from the record instead of run
-again, and one whose earlier attempt has no outcome line, or failed after it may
-have run, is refused, because it may have dispensed. While such an action is in
-the record, or when the record's hash chain does not verify, the run directory
-is on hold and no state-changing call runs.
+runlog.py). The liquid-handling tools and the PCR protocol run take an optional
+action_id; with a run record, an action_id that completed is replayed from the
+record instead of run again, and one whose earlier attempt has no outcome line,
+or failed after it may have run, is refused, because it may have dispensed.
+While such an action is in the record, or when the record's hash chain does not
+verify, the run directory is on hold and no state-changing call runs.
 plr_run_log and plr_action_status read the record. PLR_MCP_SIM_FAULT is a
 simulation-only fault for demos and tests (see sim_fault_mode).
+
+Turns: the MCP SDK runs requests concurrently, so the calls that use the liquid
+handler (the liquid-handling tools, setup_deck, the PCR run and connect_check)
+take turns on 1 lock, and none can close or reopen the STAR link under another.
 
 Expert calls: plr_expert_call applies a scientist's written rule to a simulated
 plate read and puts the rule, the decision and the check in the same record.
@@ -52,8 +56,9 @@ Error convention (uniform across tools):
   * Expected operational states that a correct call can still hit are RETURNED as
     a normal result with a `notes` list the agent can act on: `ok: False` for a
     missing vendor extra, a human-gated real run awaiting confirm=true, or a
-    connect_check that cannot reach the instrument; `ok: True` with
-    `connected: False` when setup_deck cannot reach the hardware.
+    connect_check that cannot reach the instrument or comes after setup_deck on
+    star; `ok: True` with `connected: False` when setup_deck cannot reach the
+    hardware.
 Every successful result also carries `simulated`: True means a chatterbox stub
 with no instrument attached; never read a `simulated: True` value as a real
 measurement.
@@ -61,10 +66,12 @@ measurement.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
 import sys
+from contextlib import nullcontext
 from typing import Any, Annotated, Awaitable, Callable, Dict, Literal, Mapping, Optional, cast
 
 import anyio
@@ -92,12 +99,14 @@ from .runlog import (
 mcp = FastMCP(
     "plr-mcp",
     instructions=(
-        "plr-mcp drives PyLabRobot lab instruments. Call plr_setup_deck first. Every instrument "
-        "result has `simulated`; true means no instrument is attached, so never report it as a "
-        "measurement. Give every liquid-handling call its own action_id that names the move and "
-        "the plate. If a call gets no reply, call plr_action_status with the same action_id, and "
-        "never send the move again under a new ID. If a result says the run is on hold, stop and "
-        "ask a person. Never set home=true or confirm=true unless the operator asks you to."
+        "plr-mcp drives PyLabRobot lab instruments. Call plr_setup_deck before any liquid-handling "
+        "tool (on a STAR, plr_connect_check, the zero-motion probe, works only before it). Every "
+        "instrument result has `simulated`; true means no instrument is attached, so never report "
+        "it as a measurement. Give every liquid-handling call, the PCR protocol run included, its "
+        "own action_id that names the move and the plate. If a call gets no reply, call "
+        "plr_action_status with the same action_id, and never send the move again under a new "
+        "ID. If a result says the run is on hold, stop and ask a person. Never set home=true or "
+        "confirm=true unless the operator asks you to."
     ),
 )
 # Report this package's version, not the MCP SDK's, in the initialize reply.
@@ -237,6 +246,20 @@ def _sim_fault(point: str) -> None:
         os._exit(SIM_FAULT_EXIT_CODE)
 
 
+# The MCP SDK runs each request in its own task, so 2 calls can overlap. The calls that
+# use the liquid handler take turns, so none can close or reopen the STAR link under a
+# move or a protocol run. The other tools never wait for it: a heater-shaker stop must
+# not wait out a timed shake, and an expert call holds its file lock while it runs.
+_LIQUID_HANDLER = asyncio.Lock()
+_HANDLER_TOOLS = frozenset({"plr_setup_deck", "plr_run_pcr_enrichment_round1"})
+
+
+def _record_backend(arguments: Dict[str, Any], lab: Lab) -> str:
+    """The backend a call runs on: the one it names, if the server allows it, else the deck's."""
+    named = arguments.get("backend")
+    return named if named in (SERVER_BACKEND, "chatterbox") else lab.backend
+
+
 async def _recorded(
     tool: str,
     arguments: Dict[str, Any],
@@ -247,19 +270,24 @@ async def _recorded(
 ) -> dict:
     """Run 1 state-changing tool call under the run record.
 
-    Without PLR_MCP_RUN_DIR this only awaits the call, exactly as before. With
-    it: decide from the record (run, replay, or refuse), write the intent line,
-    run, write the outcome line. `liquid` marks the liquid-handling tools: their
-    commands go through the adapter's device record, which tells a failure
+    Without PLR_MCP_RUN_DIR this only awaits the call (taking its turn on the
+    liquid handler, as below). With it: decide from the record (run, replay, or
+    refuse), write the intent line, wait for the liquid handler if the call uses
+    it, run, write the outcome line. `liquid` marks the liquid-handling tools:
+    their commands go through the adapter's device record, which tells a failure
     before any command reached the backend (executed "no") from one after
     (executed "maybe"). `still` marks a tool that moves nothing, so any failure
-    of it is executed "no".
+    of it is executed "no". A call that ends before its turn came ran nothing,
+    so it is executed "no" too.
     """
+    turn = _LIQUID_HANDLER if liquid or tool in _HANDLER_TOOLS else nullcontext()
     if RUNLOG is None:
-        return await call(action_id)
+        async with turn:
+            return await call(action_id)
     aid = action_id or new_action_id()
     args = json.loads(json.dumps(arguments))
-    begin = RUNLOG.begin(tool, args, aid, backend=LAB.backend, simulated=LAB.simulate)
+    backend = _record_backend(arguments, LAB)
+    begin = RUNLOG.begin(tool, args, aid, backend=backend, simulated=backend == "chatterbox")
     if begin.decision == "replay" and begin.view and begin.view.last_outcome:
         done = begin.view.last_outcome
         seqs = [begin.view.intents[-1]["seq"], done["seq"]]
@@ -274,24 +302,31 @@ async def _recorded(
         raise RuntimeError(begin.message)
     lab = LAB  # setup_deck may replace LAB during the call
     first_entry = len(lab.device_log)
+    started = False
     try:
-        result = await call(aid)
+        async with turn:
+            lab = LAB  # read again: another call may have replaced LAB while this one waited
+            first_entry = len(lab.device_log)
+            started = True
+            result = await call(aid)
     except BaseException as exc:
         # Only commands that reached the backend count; one PyLabRobot refused
         # first (no tip, a tip already on) stays "not_sent".
         log = lab.device_log[first_entry:]
         sent = [e for e in log if e["action_id"] == aid and e["state"] != "not_sent"]
         refused = isinstance(exc, (LabNotReady, BackendNotAllowed, ScriptNotFound))
-        before_any = liquid or still or refused
+        before_any = liquid or still or refused or not started
         executed = "maybe" if sent or not before_any else "no"
         error = {"error": f"{type(exc).__name__}: {exc}"[:300]}
-        RUNLOG.finish(begin.intent, "failed", executed, error, LAB.backend, LAB.simulate)
+        ran_on = _record_backend(arguments, lab)
+        RUNLOG.finish(begin.intent, "failed", executed, error, ran_on, ran_on == "chatterbox")
         raise
     if liquid:
         _sim_fault("lose_ack_after_execute")
     ok = result.get("ok") is not False
     status, executed = ("completed", "yes") if ok else ("failed", "no")
-    outcome = RUNLOG.finish(begin.intent, status, executed, result, LAB.backend, LAB.simulate)
+    ran_on = _record_backend(arguments, lab)
+    outcome = RUNLOG.finish(begin.intent, status, executed, result, ran_on, ran_on == "chatterbox")
     if liquid:
         _sim_fault("lose_ack_after_record")
     seqs = [begin.intent["seq"], outcome["seq"]]
@@ -312,9 +347,12 @@ async def connect_check() -> schemas.ConnectCheckResult:
     """Zero-motion hardware pre-flight. Opens the link to the real instrument,
     reads its identity (channel count, whether it is already initialized, tip
     presence), and closes. Does NOT move the arm and does not build a deck. Use
-    this first at the instrument to prove the server can talk to the STAR before
-    anything moves. On the chatterbox backend it returns a simulation stub."""
-    return cast(schemas.ConnectCheckResult, await LAB.connect_check())
+    this first, before plr_setup_deck, at the instrument to prove the server can
+    talk to the STAR before anything moves. After plr_setup_deck it opens
+    nothing and changes nothing: it returns ok false with a note. On the
+    chatterbox backend it returns a simulation stub."""
+    async with _LIQUID_HANDLER:  # never while another call uses the liquid handler
+        return cast(schemas.ConnectCheckResult, await LAB.connect_check())
 
 
 @mcp.tool(
@@ -826,8 +864,10 @@ async def run_pcr_enrichment_round1(
     mode: Annotated[
         Literal["deck", "pcr1-mm"],
         Field(
-            description="deck assigns the deck only; pcr1-mm runs the operator-owned "
-            "external transfer."
+            description="deck assigns the deck and moves no liquid; pcr1-mm also runs the "
+            "operator-owned external transfer. On star both modes run PyLabRobot's full STAR "
+            "setup, which moves the channels and the iSWAP, and every run ends by parking the "
+            "iSWAP."
         ),
     ] = "deck",
     return_tips: Annotated[
@@ -838,26 +878,40 @@ async def run_pcr_enrichment_round1(
     confirm: Annotated[
         bool,
         Field(
-            description="Required True for the star backend: a real run homes the arm and moves "
-            "liquid (human-gated)."
+            description="Required True for the star backend in both modes: connecting moves the "
+            "channels and the iSWAP, and pcr1-mm moves liquid (human-gated: only the operator "
+            "may approve it)."
         ),
     ] = False,
+    action_id: _ACTION_ID = None,
 ) -> schemas.PcrEnrichmentRound1Result:
-    """Run the operator's validated PCR enrichment round 1 master-mix protocol (starlab
-    script 01). This does NOT reimplement the protocol; it imports the real
-    script and runs its own functions. Liquid volumes, channel usage, geometry,
-    and safety behavior remain operator-owned in that external run card. The
-    wrapper fails closed if its transfer contract is incomplete.
+    """Run the operator's validated PCR enrichment round 1 master-mix protocol
+    (01_pcr_enrichment_round1_mastermix_col1.py). This does NOT reimplement the
+    protocol; it imports the real script and runs its own functions. Liquid
+    volumes, channel usage, geometry, and safety behavior remain operator-owned
+    in that external run card. The wrapper fails closed if its transfer
+    contract is incomplete.
 
     backend: 'chatterbox' dry-runs with no hardware; 'star' drives the real
     liquid handler, is accepted only on a server started with
-    PLR_MCP_BACKEND=star, and requires confirm=True (human-gated: it homes the
-    arm and moves liquid). mode: 'deck' assigns the deck only; 'pcr1-mm' runs the
-    external run card's transfer. return_tips True is observation only; False
-    discards (production). On star the server first closes its own link to the
-    STAR (no motion), because the script opens its own; set up the deck again
-    afterwards. Set PLR_MCP_STARLAB_DIR to the folder that holds your validated
-    script."""
+    PLR_MCP_BACKEND=star, and requires confirm=True in both modes (human-gated:
+    only the operator may approve it). mode: 'deck' assigns the deck and moves
+    no liquid; 'pcr1-mm' also runs the external run card's transfer. On star
+    both modes run PyLabRobot's full STAR setup, which moves the channels and
+    the iSWAP, and every run ends by parking the iSWAP. return_tips True is
+    observation only; False discards (production).
+
+    On star this tool, not the script, opens a new connection to the STAR and
+    hands it to the script. Right before it connects, after the script has
+    loaded and passed its checks, the server drops its own STAR deck and closes
+    its link (no motion), so 2 drivers never share the USB. Afterwards the other
+    liquid-handling tools stay blocked until a person clears the deck and
+    approves plr_setup_deck with home=true.
+
+    Give it an action_id, as for a liquid-handling call: with a run record, a
+    run whose outcome was never recorded, or that failed once its script was
+    found, holds the run directory. Set PLR_MCP_STARLAB_DIR to the folder that
+    holds your validated script."""
     arguments = dict(
         backend=backend, mode=mode, return_tips=return_tips, tip_col=tip_col, confirm=confirm
     )
@@ -865,24 +919,36 @@ async def run_pcr_enrichment_round1(
     async def run(_aid: Optional[str]) -> dict:
         check_backend(backend)
         closed_link = False
-        if backend == "star" and confirm and LAB.lh is not None:
-            # The script opens its own connection to the STAR. Close the server's
-            # first (no motion), so 2 drivers never share the USB link.
-            await LAB._teardown()
-            closed_link = True
+
+        async def close_server_link() -> None:
+            # This tool opens a new STAR connection for the script. Close the
+            # server's first (no motion), so 2 drivers never share the USB link. A
+            # chatterbox deck holds no STAR link.
+            nonlocal closed_link
+            if LAB.backend == "star" and LAB.lh is not None:
+                await LAB._teardown()
+                closed_link = True
+
         result = await _run_pcr_enrichment_round1(
-            backend=backend, mode=mode, return_tips=return_tips, tip_col=tip_col, confirm=confirm
+            backend=backend,
+            mode=mode,
+            return_tips=return_tips,
+            tip_col=tip_col,
+            confirm=confirm,
+            before_connect=close_server_link,
         )
         if closed_link:
             result.setdefault("notes", []).append(
-                "closed this server's own link to the STAR first, so only 1 driver held the "
-                "USB; call plr_setup_deck again before the other liquid-handling tools."
+                "dropped this server's own STAR deck first and closed its link if it was open "
+                "(no motion), so only 1 driver used the USB. The other liquid-handling tools "
+                "now stay blocked until a person clears the deck and approves plr_setup_deck "
+                "with home=true: ask the operator, and do not set home=true yourself."
             )
         return result
 
     return cast(
         schemas.PcrEnrichmentRound1Result,
-        await _recorded("plr_run_pcr_enrichment_round1", arguments, run),
+        await _recorded("plr_run_pcr_enrichment_round1", arguments, run, action_id=action_id),
     )
 
 

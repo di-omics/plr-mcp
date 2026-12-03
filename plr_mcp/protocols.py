@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import importlib.util
 import os
-from typing import Any
+from typing import Any, Awaitable, Callable, Optional
+
+import anyio
 
 PCR_ENRICHMENT_ROUND1_SCRIPT = "01_pcr_enrichment_round1_mastermix_col1.py"
 
@@ -75,6 +77,7 @@ async def run_pcr_enrichment_round1(
     return_tips: bool = False,
     tip_col: int = 1,
     confirm: bool = False,
+    before_connect: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> dict:
     """Run the validated PCR enrichment round 1 master-mix script (starlab script 01).
 
@@ -83,10 +86,15 @@ async def run_pcr_enrichment_round1(
     operator-owned external run card and are validated before hardware setup.
 
     backend: 'chatterbox' (dry-run, no hardware) or 'star' (real liquid handler).
-    mode: 'deck' (assign the deck only) or 'pcr1-mm' (run the external transfer).
+    mode: 'deck' (assign the deck, no liquid) or 'pcr1-mm' (also run the external
+      transfer). On star both modes run PyLabRobot's full STAR setup, which moves
+      the channels and the iSWAP, and every run ends by parking the iSWAP (a
+      cancelled call parks nothing and only closes its link).
     return_tips: True returns tips (observation only); False discards (production).
-    confirm: must be True for the star backend, since a real run homes the arm
-      and moves liquid (human-gated).
+    confirm: must be True for the star backend in both modes (human-gated).
+    before_connect: awaited on star just before this builds its own STAR
+      connection, after the script has loaded and passed its checks, so the
+      caller can close a link of its own first.
     """
     backend = backend.lower()
     if backend not in ("chatterbox", "star"):
@@ -101,9 +109,10 @@ async def run_pcr_enrichment_round1(
             "backend": "star",
             "simulated": False,
             "notes": [
-                "real STAR run is human-gated. Re-call with confirm=true, with a "
-                "person watching the deck, after a clean chatterbox dry-run and a "
-                "mode='deck' check. Note lh.setup homes the arm on connect."
+                "real STAR run is human-gated: only the operator may approve confirm=true, "
+                "with a person watching the deck, after a clean chatterbox dry-run and a "
+                "mode='deck' check. Both modes run PyLabRobot's full STAR setup on "
+                "connect, which moves the channels and the iSWAP."
             ],
         }
 
@@ -120,30 +129,41 @@ async def run_pcr_enrichment_round1(
         from pylabrobot.liquid_handling.backends import LiquidHandlerChatterboxBackend
 
         lh = LiquidHandler(backend=LiquidHandlerChatterboxBackend(num_channels=8), deck=STARDeck())
-        await lh.setup()
     else:
         from pylabrobot.liquid_handling.backends import STARBackend
 
+        if before_connect is not None:
+            await before_connect()
         lh = LiquidHandler(backend=STARBackend(), deck=STARDeck())
-        await lh.setup(skip_autoload=True)  # homes the arm on the real instrument
 
     executed = []
+    cancelled = False
     try:
+        if backend == "chatterbox":
+            await lh.setup()
+        else:
+            await lh.setup(skip_autoload=True)  # homes the arm on the real instrument
         r = await mod.assign_deck(lh)
         executed.append("assign_deck")
         if mode == "pcr1-mm":
             await transfer(lh, r, discard_tips=not return_tips, tip_col=tip_col)
             executed.append("transfer_pcr1_master_mix")
+    except anyio.get_cancelled_exc_class():
+        cancelled = True  # the client cancelled or went away: start no new motion
+        raise
     finally:
-        if backend == "star":
+        # Shielded, so a cancelled call still closes this link, even one cut off
+        # during setup (lh.stop() refuses before setup finishes).
+        with anyio.CancelScope(shield=True):
+            if backend == "star" and lh.setup_finished and not cancelled:
+                try:
+                    await lh.backend.park_iswap()
+                except Exception:
+                    pass
             try:
-                await lh.backend.park_iswap()
+                await (lh.stop() if lh.setup_finished else lh.backend.stop())
             except Exception:
                 pass
-        try:
-            await lh.stop()
-        except Exception:
-            pass
 
     return {
         "ok": True,

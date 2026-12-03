@@ -25,12 +25,12 @@ without it the server makes one up. The thermocycler and heater-shaker
 `status` actions only read, so they write no line. When `PLR_MCP_RUN_DIR` is
 not set, nothing is written and the tools run as before: their text results
 are the same, and the structured results of state-changing tools also carry
-`action_id`, `replayed` and `record_seqs` (and, for the liquid-handling tools
-and `plr_expert_call`, `recorded_by`) as null.
+`action_id`, `replayed` and `record_seqs` (and, for the tools that take an
+`action_id`, `recorded_by`) as null.
 
 The 5 liquid-handling tools (`plr_transfer`, `plr_aspirate`, `plr_dispense`,
-`plr_pick_up_tips`, `plr_drop_tips`) and `plr_expert_call` take an optional
-`action_id`. With a run record:
+`plr_pick_up_tips`, `plr_drop_tips`), `plr_run_pcr_enrichment_round1` and
+`plr_expert_call` take an optional `action_id`. With a run record:
 
 - an `action_id` that already completed is not run again; the recorded result
   comes back with `replayed: true` and `recorded_by` (the run, session and time
@@ -53,10 +53,14 @@ when the server refused the call before anything started (for example a backend
 it was not started with) and `maybe` for any other failure, even a missing
 argument. Their failures never hold the run directory, although
 `plr_action_status` reports `hold: true` for one that failed with
-`executed: maybe`.
+`executed: maybe`. The exception is `plr_run_pcr_enrichment_round1`, whose
+script moves liquid: with no outcome line, or after any failure once its
+script was found (`executed: maybe`, a chatterbox dry run included), it holds
+the run directory like a liquid-handling tool.
 
 The run directory is on hold while any liquid-handling action in the record
-has an intent line and no outcome line (and is not running in this server),
+(the PCR protocol run included) has an intent line and no outcome line (and is
+not running in this server),
 or failed with `executed` `maybe` or `yes`. On hold, every state-changing call
 is refused, whatever its `action_id`, so the same move cannot be sent again
 under a new ID; a completed `action_id` still replays, and the read-only tools
@@ -81,7 +85,8 @@ many attempts of an action may have executed (at most 1). The chain catches edit
 reordered or inserted lines, and lines made unreadable anywhere, but not whole
 lines removed from the end, nor a record rewritten from some line to the end
 with freshly computed hashes: the hashes use no secret key, and nothing outside
-the run folder anchors the last line. Removing the last line of a held action
+the run folder anchors the last line. Removing a held action's own lines
+from the end of the record (its intent line, or its intent and outcome lines)
 lifts its hold. The record is as durable as the operating system's full fsync
 makes it.
 

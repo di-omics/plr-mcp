@@ -3,14 +3,14 @@
   Agent-usability evaluation for the plr-mcp server.
 
   Each question is answerable by an MCP client driving this server on the
-  default chatterbox (simulation) backend - no hardware, no external starlab
-  scripts, no network. Answers are deterministic and stable, so they can be
-  checked by string comparison, with numbers compared by value (42 and 42.0
-  match). Questions are independent and non-destructive
-  (chatterbox performs no motion).
+  default chatterbox (simulation) backend, with no hardware, no protocol
+  script of your own and no network. Answers are deterministic and stable, so
+  they can be checked by string comparison, with numbers compared by value (42
+  and 42.0 match). Questions are independent and non-destructive (chatterbox
+  performs no motion).
 
-  Point your eval harness at the server (`plr-mcp`) and score the agent's answer
-  against <answer> for each pair.
+  Have your eval harness start the server (`plr-mcp`) over stdio and score the
+  agent's answer against <answer> for each pair.
 -->
 <evaluation>
   <qa_pair>

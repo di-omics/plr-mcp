@@ -135,6 +135,37 @@ def test_star_connect_check_gets_past_deck_assert_and_reports_version():
     assert "not a cable" not in " ".join(res["notes"])
 
 
+def test_connect_check_after_setup_refuses_and_changes_nothing(monkeypatch):
+    # A star Lab that setup_deck has built (stubbed here: no backend, no USB). The
+    # probe must not open a second link, and must not close this one either.
+    import pylabrobot.liquid_handling.backends as backends
+
+    from plr_mcp import server
+
+    def no_second_driver():
+        raise AssertionError("plr_connect_check built a STAR driver")
+
+    monkeypatch.setattr(backends, "STARBackend", no_second_driver)
+    closed = []
+
+    class OpenLink:
+        async def stop(self):
+            closed.append("server link closed")
+
+    lab = Lab(backend="star")
+    link = lab.lh = OpenLink()
+    lab._homed = True
+    res = run(lab.connect_check())
+    assert res["ok"] is False and res["simulated"] is False
+    assert "runs only before plr_setup_deck" in " ".join(res["notes"])
+    assert lab.lh is link and lab._homed is True and closed == []
+    # The same through the tool.
+    monkeypatch.setattr(server, "LAB", lab)
+    res = run(server.mcp.call_tool("plr_connect_check", {}))[1]
+    assert res["ok"] is False and "changed nothing" in " ".join(res["notes"])
+    assert lab.lh is link and lab._homed is True and closed == []
+
+
 def test_evo_home_false_does_not_initialize():
     # A real backend with home=false must not run setup() (which homes).
     lab = Lab(backend="evo")
@@ -166,15 +197,12 @@ def test_pcr_enrichment_round1_star_is_human_gated():
     assert "confirm" in " ".join(res["notes"])
 
 
-def test_pcr_enrichment_round1_missing_script_is_reported():
+def test_pcr_enrichment_round1_missing_script_is_reported(monkeypatch):
     from plr_mcp.protocols import run_pcr_enrichment_round1
 
-    os.environ["PLR_MCP_STARLAB_DIR"] = "/nonexistent/starlab"
-    try:
-        with pytest.raises(FileNotFoundError):
-            run(run_pcr_enrichment_round1(backend="chatterbox", mode="deck"))
-    finally:
-        del os.environ["PLR_MCP_STARLAB_DIR"]
+    monkeypatch.setenv("PLR_MCP_STARLAB_DIR", "/nonexistent/starlab")
+    with pytest.raises(FileNotFoundError):
+        run(run_pcr_enrichment_round1(backend="chatterbox", mode="deck"))
 
 
 def test_pcr_enrichment_round1_needs_the_script_folder(monkeypatch):

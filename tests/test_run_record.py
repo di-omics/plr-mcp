@@ -13,16 +13,21 @@ import subprocess
 import sys
 import threading
 
+import anyio
+import pylabrobot.liquid_handling.backends as backends
 import pytest
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
+from pylabrobot.liquid_handling.backends import LiquidHandlerChatterboxBackend
 
 from plr_mcp.lab import Lab
 from plr_mcp import runlog
+from plr_mcp.protocols import PCR_ENRICHMENT_ROUND1_SCRIPT
 from plr_mcp.runlog import RECORD_FILE, RunLog, check_record, line_hash
 
 TRANSFER = {"source": "A1:H1", "dest": "A12:H12", "volume": 50}
+PCR = "plr_run_pcr_enrichment_round1"
 
 
 def run(coro):
@@ -36,12 +41,12 @@ def server_env(**extra):
     return env
 
 
-async def stdio_calls(run_dir, calls, errlog, fault=None):
+async def stdio_calls(run_dir, calls, errlog, fault=None, env=None):
     """Start 1 server on run_dir, make the calls in order, return the results.
 
     A call that gets no reply (the simulated fault) is returned as the exception.
     """
-    extra = {"PLR_MCP_RUN_DIR": str(run_dir), "PLR_MCP_RUN_ID": "test-run"}
+    extra = {"PLR_MCP_RUN_DIR": str(run_dir), "PLR_MCP_RUN_ID": "test-run", **(env or {})}
     if fault:
         extra["PLR_MCP_SIM_FAULT"] = fault
     params = StdioServerParameters(
@@ -68,6 +73,43 @@ def read_lines(path):
 
 def lines_for(run_dir, action_id):
     return [ln for ln in read_lines(run_dir / RECORD_FILE) if ln["action_id"] == action_id]
+
+
+def pcr_script(tmp_path, transfer="pass", volume="5.0"):
+    """Write a stand-in for the operator's PCR1 script and return its folder."""
+    folder = tmp_path / "scripts"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / PCR_ENRICHMENT_ROUND1_SCRIPT).write_text(
+        "import asyncio\nimport os\n\n"
+        f"VOL_PCR1_MASTER_MIX = {volume}\n\n\n"
+        "async def assign_deck(lh):\n    return {}\n\n\n"
+        "async def transfer_pcr1_master_mix(lh, r, discard_tips=True, tip_col=1):\n"
+        f"    {transfer}\n"
+    )
+    return folder
+
+
+def star_stand_in(events, connects=lambda: "wrapper connects", setup_seconds=0.0):
+    """A chatterbox backend in STARBackend's place, so nothing reaches a USB port."""
+
+    class StandInSTAR(LiquidHandlerChatterboxBackend):
+        def __init__(self):
+            super().__init__(num_channels=8)
+            events.append(connects())
+
+        async def setup(self, **kwargs):  # the real one takes skip_autoload
+            await super().setup()
+            await asyncio.sleep(setup_seconds)
+
+        async def park_iswap(self):
+            events.append("iSWAP parked")
+
+        async def stop(self):
+            await asyncio.sleep(0.01)  # the real one waits on its USB layer
+            events.append("wrapper link closed")
+            await super().stop()
+
+    return StandInSTAR
 
 
 # --------------------------------------------------------------- A clean stdio
@@ -160,7 +202,9 @@ def test_setup_deck_refuses_a_backend_the_server_was_not_started_with():
         server.check_backend("star")  # the same check guards the PCR tool's backend
 
 
-def test_a_pcr_run_on_star_closes_the_servers_own_link_first(monkeypatch):
+def test_a_pcr_run_on_star_closes_the_servers_own_link_first(monkeypatch, tmp_path):
+    """The wrapper opens a new STAR connection for the script, so the server's link
+    closes right before the wrapper connects, and only then."""
     from plr_mcp import server
 
     events = []
@@ -169,27 +213,184 @@ def test_a_pcr_run_on_star_closes_the_servers_own_link_first(monkeypatch):
         async def stop(self):
             events.append("server link closed")
 
-    async def script_run(**kwargs):
-        events.append(f"script connects, server link open: {server.LAB.lh is not None}")
-        return {"ok": True, "backend": "star", "simulated": False, "executed": ["assign_deck"]}
+    def server_link():
+        return f"wrapper connects, server link open: {server.LAB.lh is not None}"
 
-    lab = Lab(backend="chatterbox")
-    monkeypatch.setattr(server, "LAB", lab)
+    monkeypatch.setattr(backends, "STARBackend", star_stand_in(events, server_link))
     monkeypatch.setattr(server, "SERVER_BACKEND", "star")
-    monkeypatch.setattr(server, "_run_pcr_enrichment_round1", script_run)
-    pcr = "plr_run_pcr_enrichment_round1"
+    lab = Lab(backend="star")  # built only: nothing connects
+    monkeypatch.setattr(server, "LAB", lab)
+    star = {"backend": "star", "mode": "pcr1-mm", "confirm": True}
 
-    # The script opens its own STAR connection, so the server's link closes first.
-    lab.lh = OpenLink()
-    res = run(server.mcp.call_tool(pcr, {"backend": "star", "confirm": True}))[1]
-    assert events == ["server link closed", "script connects, server link open: False"]
-    assert "call plr_setup_deck again" in res["notes"][-1]
+    def arm(lab, scripts):
+        events.clear()
+        lab.lh, lab._homed = OpenLink(), True
+        monkeypatch.setenv("PLR_MCP_STARLAB_DIR", str(scripts))
+        return lab.lh
 
-    # Without confirm=true the script refuses before it connects: the link stays.
-    events.clear()
-    lab.lh = OpenLink()
-    run(server.mcp.call_tool(pcr, {"backend": "star"}))
-    assert events == ["script connects, server link open: True"]
+    arm(lab, pcr_script(tmp_path))
+    res = run(server.mcp.call_tool(PCR, star))[1]
+    assert events == [
+        "server link closed",
+        "wrapper connects, server link open: False",
+        "iSWAP parked",
+        "wrapper link closed",
+    ]
+    assert lab.lh is None and lab._homed is False
+    assert "approves plr_setup_deck with home=true" in res["notes"][-1]
+
+    # A call stopped before the wrapper connects leaves the link and the homed state:
+    # no confirm=true, no script, or a script whose transfer contract is incomplete.
+    link = arm(lab, pcr_script(tmp_path))
+    assert run(server.mcp.call_tool(PCR, {**star, "confirm": False}))[1]["ok"] is False
+    assert (events, lab.lh, lab._homed) == ([], link, True)
+    link = arm(lab, tmp_path / "no-scripts-here")
+    with pytest.raises(ToolError, match="validated script not found"):
+        run(server.mcp.call_tool(PCR, star))
+    assert (events, lab.lh, lab._homed) == ([], link, True)
+    link = arm(lab, pcr_script(tmp_path / "incomplete", volume="None"))
+    with pytest.raises(ToolError, match="positive VOL_PCR1_MASTER_MIX"):
+        run(server.mcp.call_tool(PCR, star))
+    assert (events, lab.lh, lab._homed) == ([], link, True)
+
+    # A chatterbox deck on a star server holds no STAR link: it stays, with no note.
+    chatterbox = Lab(backend="chatterbox")
+    monkeypatch.setattr(server, "LAB", chatterbox)
+    link = arm(chatterbox, pcr_script(tmp_path))
+    res = run(server.mcp.call_tool(PCR, star))[1]
+    assert events == [
+        "wrapper connects, server link open: True",
+        "iSWAP parked",
+        "wrapper link closed",
+    ]
+    assert chatterbox.lh is link and not res.get("notes")
+
+
+def test_a_held_run_refuses_the_pcr_call_before_closing_the_link(recorded, tmp_path, monkeypatch):
+    events = []
+
+    class OpenLink:
+        async def stop(self):
+            events.append("server link closed")
+
+    async def wrapper(before_connect=None, **kwargs):
+        events.append("wrapper ran")
+        await before_connect()
+        return {"ok": True}
+
+    monkeypatch.setenv("PLR_MCP_STARLAB_DIR", str(pcr_script(tmp_path)))
+    monkeypatch.setattr(recorded, "SERVER_BACKEND", "star")
+    monkeypatch.setattr(recorded, "LAB", Lab(backend="star"))  # built only: nothing connects
+    monkeypatch.setattr(recorded, "_run_pcr_enrichment_round1", wrapper)
+    recorded.LAB.lh = OpenLink()
+    other = RunLog(str(tmp_path), run_id="other-run")  # another server's unfinished move
+    other.begin("plr_transfer", {**TRANSFER, "tips": None}, "T1", "chatterbox", True)
+    with pytest.raises(ToolError, match="on hold"):
+        run(recorded.mcp.call_tool(PCR, {"backend": "star", "confirm": True}))
+    assert events == [] and recorded.LAB.lh is not None
+
+
+@pytest.mark.parametrize("cut_off_in", ["setup", "transfer"])
+def test_a_cancelled_pcr_run_on_star_still_closes_its_link(tmp_path, monkeypatch, cut_off_in):
+    """The MCP SDK cancels a request's scope when the client cancels it or goes away."""
+    from plr_mcp import protocols
+
+    events = []
+    setup_seconds = 30.0 if cut_off_in == "setup" else 0.0
+    monkeypatch.setattr(backends, "STARBackend", star_stand_in(events, setup_seconds=setup_seconds))
+    monkeypatch.setenv("PLR_MCP_STARLAB_DIR", str(pcr_script(tmp_path, "await asyncio.sleep(30)")))
+
+    async def go():
+        with anyio.CancelScope() as scope:  # how the SDK runs each request
+
+            async def cancel_soon():
+                await anyio.sleep(0.5)
+                events.append("cancelled")
+                scope.cancel()
+
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(cancel_soon)
+                await protocols.run_pcr_enrichment_round1(
+                    backend="star", mode="pcr1-mm", confirm=True
+                )
+
+    started = datetime.datetime.now()
+    anyio.run(go)
+    assert (datetime.datetime.now() - started).total_seconds() < 10
+    # The link is released, and nothing new moves after the cancel (no iSWAP park).
+    assert events == ["wrapper connects", "cancelled", "wrapper link closed"]
+
+
+def test_calls_that_use_the_liquid_handler_take_turns(recorded, tmp_path, monkeypatch):
+    """The SDK runs requests concurrently; a probe or a deck setup waits for a move."""
+    events = []
+    lab = recorded.LAB
+    monkeypatch.setattr(recorded, "_LIQUID_HANDLER", asyncio.Lock())  # bound to this test's loop
+
+    async def slow_transfer(*args, **kwargs):
+        events.append("transfer starts")
+        await asyncio.sleep(1.0)
+        events.append("transfer ends")
+        return {"ok": True, "simulated": True}
+
+    async def connect_check():
+        events.append("connect_check runs")
+        return {"ok": True, "simulated": True}
+
+    real_setup = lab.setup_deck
+
+    async def setup_deck(**kwargs):
+        events.append("setup_deck runs")
+        return await real_setup(**kwargs)
+
+    async def heater_shaker(*args, **kwargs):
+        events.append("heater-shaker runs")
+        return {"ok": True, "simulated": True}
+
+    for name, fake in [
+        ("transfer", slow_transfer),
+        ("connect_check", connect_check),
+        ("setup_deck", setup_deck),
+        ("heater_shaker", heater_shaker),
+    ]:
+        monkeypatch.setattr(lab, name, fake)
+
+    async def go():
+        call = recorded.mcp.call_tool
+        move = asyncio.create_task(call("plr_transfer", {**TRANSFER, "action_id": "t-1"}))
+        await asyncio.sleep(0.1)  # the transfer is under way
+        waiting = asyncio.create_task(call("plr_transfer", {**TRANSFER, "action_id": "t-2"}))
+        await asyncio.sleep(0.05)
+        waiting.cancel()  # cancelled while it waits for its turn
+        await asyncio.gather(
+            move,
+            waiting,
+            call("plr_connect_check", {}),
+            call("plr_setup_deck", {}),
+            call("plr_heater_shaker", {"action": "set_temperature", "temperature": 37}),
+            return_exceptions=True,
+        )
+
+    run(go())
+    # The heater-shaker uses no liquid handler, so it does not wait.
+    assert events[:3] == ["transfer starts", "heater-shaker runs", "transfer ends"]
+    assert sorted(events[3:]) == ["connect_check runs", "setup_deck runs"]
+    # The transfer that never got its turn ran nothing, so it holds nothing.
+    status = run(recorded.mcp.call_tool("plr_action_status", {"action_id": "t-2"}))[1]
+    assert (status["state"], status["executed"], status["hold"]) == ("failed", "no", False)
+
+
+def test_a_dry_run_on_a_star_server_is_recorded_as_chatterbox(recorded, tmp_path, monkeypatch):
+    """The record names the backend a call ran on, not only the server's."""
+    monkeypatch.setattr(recorded, "SERVER_BACKEND", "star")
+    monkeypatch.setattr(recorded, "LAB", Lab(backend="star"))  # built only: nothing connects
+    monkeypatch.setenv("PLR_MCP_STARLAB_DIR", str(pcr_script(tmp_path)))
+    run(recorded.mcp.call_tool(PCR, {"mode": "pcr1-mm", "action_id": "dry-1"}))
+    run(recorded.mcp.call_tool("plr_setup_deck", {"backend": "chatterbox"}))
+    run(recorded.mcp.call_tool("plr_transfer", {**TRANSFER, "action_id": "t-1"}))
+    lines = read_lines(tmp_path / RECORD_FILE)
+    assert [ln["tool"] for ln in lines[::2]] == [PCR, "plr_setup_deck", "plr_transfer"]
+    assert {(ln["backend"], ln["simulated"]) for ln in lines} == {("chatterbox", True)}
 
 
 def test_tool_calls_record_nothing_without_a_run_dir():
@@ -528,6 +729,25 @@ def test_uncertain_action_is_refused_across_a_restart(tmp_path):
     assert after[3].isError is True  # asking again changes nothing
     assert [ln["phase"] for ln in lines_for(tmp_path, "t-1")] == ["intent"]
     assert errlog.read_text().count("Dispensing") == 1
+
+
+def test_a_pcr_run_whose_outcome_was_never_recorded_holds_the_run(tmp_path):
+    """Its script moves liquid, so it holds the run like a liquid-handling call."""
+    errlog = tmp_path / "stderr.log"
+    run_dir = tmp_path / "run"
+    # The stand-in's transfer ends the server process, as a crash or a kill would.
+    env = {"PLR_MCP_STARLAB_DIR": str(pcr_script(tmp_path, "os._exit(1)"))}
+    pcr = {"mode": "pcr1-mm", "action_id": "pcr-1"}
+    lost = run(stdio_calls(run_dir, [(PCR, pcr)], errlog, env=env))
+    assert isinstance(lost[-1], Exception)  # no reply
+    assert [ln["phase"] for ln in lines_for(run_dir, "pcr-1")] == ["intent"]
+    calls = [("plr_run_log", {}), ("plr_setup_deck", {}), (PCR, {**pcr, "action_id": "pcr-2"})]
+    log, setup, again = run(stdio_calls(run_dir, calls, errlog, env=env))
+    assert log.structuredContent["hold"] is True
+    assert log.structuredContent["held_by"] == ["pcr-1"]
+    for refused in (setup, again):
+        assert refused.isError is True and "on hold: action_id 'pcr-1'" in refused.content[0].text
+    assert lines_for(run_dir, "pcr-2") == []
 
 
 def test_lost_reply_after_the_outcome_is_recovered_from_the_record(tmp_path):

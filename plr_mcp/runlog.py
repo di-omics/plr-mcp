@@ -60,7 +60,14 @@ ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
 _ID_RE = re.compile(ID_PATTERN)
 # Tools that can move liquid. An unfinished attempt of one puts the run on hold.
 LIQUID_TOOLS = frozenset(
-    {"plr_transfer", "plr_aspirate", "plr_dispense", "plr_pick_up_tips", "plr_drop_tips"}
+    {
+        "plr_transfer",
+        "plr_aspirate",
+        "plr_dispense",
+        "plr_pick_up_tips",
+        "plr_drop_tips",
+        "plr_run_pcr_enrichment_round1",  # its script moves liquid too
+    }
 )
 # Tools that take an action_id and move nothing. An unfinished attempt of one blocks
 # only its own action_id.

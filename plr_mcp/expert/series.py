@@ -308,7 +308,8 @@ def ran_after(lines: Sequence[Mapping[str, Any]], seq: int) -> List[Move]:
         if ln["seq"] <= seq or ln["tool"] not in _COUNTED:
             continue
         if ln["tool"] == PCR_TOOL and ln.get("simulated") is True:
-            # `simulated` is about the server's own deck, so check the call's backend too.
+            # Older records set `simulated` from the server's own deck, so check the
+            # call's backend too.
             args = ln["arguments"]
             if (args.get("mode"), args.get("backend")) == ("deck", "chatterbox"):
                 continue

@@ -32,9 +32,10 @@ The results of state-changing tools also declare ``action_id``, ``replayed``
 and ``record_seqs``. They are filled only when the server writes a run record
 (PLR_MCP_RUN_DIR is set): the action_id the call was recorded under, whether
 the result was replayed from the record instead of executed, and the seq
-numbers of its intent and outcome lines. The liquid-handling and expert call
-results also declare ``recorded_by`` (the run, session and time of the recorded
-outcome), filled only on a replay. Without a run record all of these stay null.
+numbers of its intent and outcome lines. The results of the tools that take an
+action_id (liquid handling, the PCR protocol run and the expert call) also
+declare ``recorded_by`` (the run, session and time of the recorded outcome),
+filled only on a replay. Without a run record all of these stay null.
 """
 
 from __future__ import annotations
@@ -209,6 +210,7 @@ class PcrEnrichmentRound1Result(TypedDict, total=False):
     action_id: Optional[str]
     replayed: Optional[bool]
     record_seqs: Optional[List[int]]
+    recorded_by: Optional[Dict[str, Any]]
 
 
 class ExpertCallResult(TypedDict, total=False):

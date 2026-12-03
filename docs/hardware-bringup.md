@@ -37,7 +37,10 @@ home. You cannot aspirate on an un-homed instrument through this server.
    version.
 4. **Have your MCP client start the server against the STAR backend, with a
    run record.** Typed into a terminal, `plr-mcp` only waits for a client on
-   stdin. In Claude Code on the computer attached to the STAR, for example:
+   stdin. In Claude Code on the computer attached to the STAR, run this in the
+   folder you will start Claude Code from, outside this repo (by default
+   `claude mcp add` registers the server for that folder only; add
+   `--scope user` to register it for every folder), for example:
 
    ```bash
    claude mcp add --transport stdio plr-star --env PLR_MCP_BACKEND=star PLR_MCP_RUN_DIR=/home/lab/plr-runs/star-bringup -- /home/lab/plr-mcp/.venv/bin/plr-mcp
@@ -58,10 +61,11 @@ home. You cannot aspirate on an un-homed instrument through this server.
 
 ### 1. Connect, zero motion
 
-Call `plr_connect_check`. It opens the USB link, reads the channel count,
-initialization status, and per-channel tip presence, then closes. It also
-reports the installed PyLabRobot version so you can confirm it is the one you
-validated. It does NOT move the arm.
+Call `plr_connect_check`, before `plr_setup_deck`. It opens the USB link,
+reads the channel count, initialization status, and per-channel tip presence,
+then closes. It also reports the installed PyLabRobot version so you can
+confirm it is the one you validated. It does NOT move the arm. Once the deck
+is set up it refuses (`ok: false`), opens no link and changes nothing.
 
 Expect `ok: true`, `motion: "none"`, a `num_channels` that matches your
 instrument, and `instrument_initialized` (whether the firmware reports itself
@@ -116,7 +120,10 @@ After the home completes, physically place (or restore) your labware so it
 matches the definitions and rails you passed. You do not need to call
 `plr_setup_deck` again; the session stays connected and homed. If you do re-run
 it, the server first releases the open link so you never end up with 2 drivers
-on the USB.
+on the USB, and that ends the homed state: after a re-run with `home=false`,
+the liquid-handling tools stay blocked until you clear the deck and home again
+(this step). A `plr_run_pcr_enrichment_round1` run on `star`
+closes the server's link too, so the same applies after it.
 
 ### 4. Full cycle
 

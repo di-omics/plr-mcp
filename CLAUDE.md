@@ -21,9 +21,11 @@ before doing anything on a non-`chatterbox` backend.
    refuses to run without `confirm=true`. Do not set `confirm=true` yourself --
    ask the operator to, with a person watching the deck.
 5. **1 driver on the USB at a time.** The server closes its own link before
-   opening another, and before `plr_run_pcr_enrichment_round1` on `star`, whose
-   script opens its own (call `plr_setup_deck` again after it). Don't spawn a
-   second process against the same instrument.
+   opening another, and before `plr_run_pcr_enrichment_round1` on `star`, which
+   opens a new connection for the operator's script. After that run the arm
+   counts as not homed: ask the operator to clear the deck and approve
+   `plr_setup_deck(home=true)` before any other liquid-handling call. Don't
+   spawn a second process against the same instrument.
 6. Tool annotations encode this: `readOnlyHint` tools are safe probes;
    `destructiveHint` tools can move hardware. Respect them.
 7. **The backend is fixed when the server starts.** `plr_setup_deck` (and the
@@ -33,8 +35,9 @@ before doing anything on a non-`chatterbox` backend.
    not try to reach hardware through a tool argument.
 8. **Give every liquid-handling call an `action_id` and never retry an
    uncertain one.** If a call to `plr_transfer`, `plr_aspirate`,
-   `plr_dispense`, `plr_pick_up_tips` or `plr_drop_tips` gets no reply, keep its
-   `action_id` and call `plr_action_status`. `completed`: calling again with
+   `plr_dispense`, `plr_pick_up_tips`, `plr_drop_tips` or
+   `plr_run_pcr_enrichment_round1` gets no reply, keep its `action_id` and call
+   `plr_action_status`. `completed`: calling again with
    the same `action_id` replays the recorded result (`replayed: true`) and
    moves nothing. `uncertain` (an intent line with no outcome line): the call
    may have dispensed, or it may still be running in another server process;
@@ -52,8 +55,13 @@ before doing anything on a non-`chatterbox` backend.
    refused. No tool clears a hold. After the
    check, a person moves the run directory aside (with `.mcp.json`,
    `runs/agent/`) or points `PLR_MCP_RUN_DIR` at a new folder, then restarts
-   the server (reconnect it from `/mcp`, or start a new session); you cannot
-   do this yourself. The new record knows none of the old action IDs, so never
+   the server (reconnect it from `/mcp`, or start a new session). Never do any
+   of this yourself, even though your shell can reach the folder: never move,
+   rename or delete the run directory or its record, and never change
+   `PLR_MCP_RUN_DIR`; only a person does. A running server reads a run
+   directory that was moved aside and made again, or a record that was emptied
+   or deleted, as a new, empty record at once, so the hold lifts and old action
+   IDs run again. The new record knows none of the old action IDs, so never
    re-send an ID from the old record: it would run again. Action IDs are
    shared by every session on the same run directory (with `.mcp.json`, every
    session started from the repo root), so make each one unique to 1 move on 1
@@ -118,9 +126,9 @@ it after a hold). Requires
 
 Probes -- read-only, safe to repeat:
 
-- `plr_connect_check` -- zero-motion pre-flight against a real instrument. On
-  `star` it closes the server's link and forgets the deck: call it before
-  `plr_setup_deck`, never between moves.
+- `plr_connect_check` -- zero-motion pre-flight against a real instrument.
+  Use it first, before `plr_setup_deck`. After that, on `star`, it refuses
+  (`ok:false`, with a note), opens no link and changes nothing.
 - `plr_deck_state` -- what's on the deck.
 - `plr_read_plate` -- absorbance / fluorescence / luminescence.
 - `plr_run_log` -- the run record lines (or the last N), whether the hash
@@ -135,7 +143,7 @@ Probes -- read-only, safe to repeat:
 Motion -- destructive on real hardware:
 
 - `plr_setup_deck` -- build the handler, place labware. `home=true` homes a real
-  STAR. **Call this first.**
+  STAR. **Call this before any liquid-handling tool.**
 - `plr_pick_up_tips`, `plr_drop_tips`, `plr_aspirate`, `plr_dispense`,
   `plr_transfer` -- liquid handling (well ranges like `A1`, `A1:H1`, `A1:D1`).
   Each takes an optional `action_id` (see safety rule 8); with a run record,
@@ -145,7 +153,8 @@ Motion -- destructive on real hardware:
   Their `status` action only reads: it writes no record line and works on hold.
 - `plr_run_pcr_enrichment_round1` -- runs the operator's own **validated** PCR1
   script from `PLR_MCP_STARLAB_DIR` (not in this repo, not a reimplementation);
-  on `star` both modes need `confirm=true` and move the arm.
+  on `star` both modes need `confirm=true` and move the arm. It takes an
+  optional `action_id` and holds the run like the liquid-handling tools (rule 8).
 
 Expert calls -- write evidence files and the run record, move nothing:
 
@@ -192,7 +201,8 @@ sets, never you (safety rule 4). See `docs/hardware-bringup.md`.
 - `plr_mcp/runlog.py` -- the append-only, hash-chained run record
   (`PLR_MCP_RUN_DIR/run_record.jsonl`) and the `action_id` rules. In
   `server.py`, every state-changing tool runs through `_recorded`, which writes
-  the intent line, runs the call, and writes the outcome line.
+  the intent line, waits its turn if the call uses the liquid handler (1 lock),
+  runs the call, and writes the outcome line.
 - `plr_mcp/slice/` -- the runnable slice (`uv run plr-mcp-slice`): fictional
   fixtures, a keyword retriever, a saved deterministic plan (no LLM), and a
   runner that drives this server over stdio. See `docs/slice.md`.
@@ -215,7 +225,8 @@ sets, never you (safety rule 4). See `docs/hardware-bringup.md`.
 - **Error model:** raise for invalid arguments / unmet preconditions (unknown
   backend, bad well range, moving before setup/home). Return a `notes` list for
   expected operational states: `ok:false` for a missing vendor extra, a
-  human-gated run or a `plr_connect_check` that cannot reach the instrument;
+  human-gated run, or a `plr_connect_check` that cannot reach the instrument
+  or comes after `plr_setup_deck` on `star`;
   `ok:true` with `connected:false` when `plr_setup_deck` cannot reach the
   hardware. Don't mix the 2.
 - **Every instrument result includes `simulated`.** New instrument tools must
