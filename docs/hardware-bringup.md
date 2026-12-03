@@ -23,8 +23,9 @@ home. You cannot aspirate on an un-homed instrument through this server.
    a child process and cannot reach one already running on another computer.
    So run the MCP client on that computer too, or have the client start the
    server there over SSH, with a server command such as
-   `ssh lab@robot-pc 'PLR_MCP_BACKEND=star PLR_MCP_RUN_DIR=/home/lab/plr-runs plr-mcp'`
-   (with your own user, host and paths).
+   `ssh lab@robot-pc 'PLR_MCP_BACKEND=star PLR_MCP_RUN_DIR=/home/lab/plr-runs/star-bringup /home/lab/plr-mcp/.venv/bin/plr-mcp'`
+   (with your own user, host and paths; an SSH command often cannot find a bare
+   `plr-mcp` installed in a virtual environment, so give its absolute path).
 2. **1 PyLabRobot driver at a time.** Make sure no other PyLabRobot process,
    notebook, or script has the STAR open. 2 drivers on 1 USB link is how you
    get garbage responses and unsafe state.
@@ -34,11 +35,17 @@ home. You cannot aspirate on an un-homed instrument through this server.
    whether it is initialized and which channels hold tips, so a link or
    protocol problem shows up before any motion. It does not read the firmware
    version.
-4. **Start the server against the STAR backend, with a run record:**
+4. **Have your MCP client start the server against the STAR backend, with a
+   run record.** Typed into a terminal, `plr-mcp` only waits for a client on
+   stdin. In Claude Code on the computer attached to the STAR, for example:
 
    ```bash
-   PLR_MCP_BACKEND=star PLR_MCP_RUN_DIR=runs/star-bringup plr-mcp
+   claude mcp add --transport stdio plr-star --env PLR_MCP_BACKEND=star PLR_MCP_RUN_DIR=/home/lab/plr-runs/star-bringup -- /home/lab/plr-mcp/.venv/bin/plr-mcp
    ```
+
+   Over SSH, use the server command from item 1. Start the client outside this
+   repo, so its `.mcp.json` does not also start the simulation `plr` server,
+   and check that `plr_connect_check` reports `backend: star`.
 
    The backend is fixed when the server starts. A `plr_setup_deck` call can
    name only that backend or `chatterbox`, so a tool call cannot switch a
@@ -113,29 +120,32 @@ on the USB.
 
 ### 4. Full cycle
 
-Now the liquid-handling tools unlock. Run the cycle step by step, watching the
-deck on each:
+Now the liquid-handling tools unlock. Before the cycle, put liquid in A1:H1,
+for example 200 uL of water. The tools pass only wells and a volume, so
+PyLabRobot 0.2.x aspirates and dispenses at the well bottom with liquid-level
+detection off, at its default flow rates. Check that this suits your plate and
+tips before the first wet run.
+
+Run the cycle step by step, watching the deck on each. Give every call its own
+`action_id`, and new ones each time you repeat the cycle:
 
 ```
-plr_pick_up_tips(wells="A1:H1")
-plr_aspirate(wells="A1:H1", volume=50)
-plr_dispense(wells="A1:H1", volume=50)
-plr_drop_tips(wells="A1:H1")
+plr_pick_up_tips(wells="A1:H1", action_id="bringup-1.pick-up")
+plr_aspirate(wells="A1:H1", volume=50, action_id="bringup-1.aspirate")
+plr_dispense(wells="A1:H1", volume=50, action_id="bringup-1.dispense")
+plr_drop_tips(wells="A1:H1", action_id="bringup-1.drop")
 ```
 
 Start with a small volume and a single column. `plr_deck_state` shows what the
 server thinks is on the deck at any point.
 
-Put liquid in A1:H1 first, for example 200 uL of water. The tools pass only
-wells and a volume, so PyLabRobot 0.2.x aspirates and dispenses at the well
-bottom with liquid-level detection off, at its default flow rates. Check that
-this suits your plate and tips before the first wet run.
-
 ## If a move looks wrong
 
 Hit the physical e-stop / pause on the instrument. Do not try to "fix" a bad
-move through the server. Once stopped, disconnect (stop the server process),
-check the deck, and restart from step 1.
+move through the server. Once stopped, disconnect (stop the server process) and
+check the deck. A move cut off by the stop puts the run directory on hold, and
+a held directory refuses `plr_setup_deck` too: move it aside (or set
+`PLR_MCP_RUN_DIR` to a new folder), then restart from step 1.
 
 ## Notes
 

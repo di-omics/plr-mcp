@@ -50,9 +50,10 @@ Error convention (uniform across tools):
     or a call the run record refuses (an uncertain action_id, a run on hold, or
     a record that does not verify).
   * Expected operational states that a correct call can still hit are RETURNED as
-    a normal result with `ok: False` and a `notes` list the agent can act on: a
-    hardware backend that is not reachable from this host, a missing vendor
-    extra, or a human-gated real run awaiting confirm=true.
+    a normal result with a `notes` list the agent can act on: `ok: False` for a
+    missing vendor extra, a human-gated real run awaiting confirm=true, or a
+    connect_check that cannot reach the instrument; `ok: True` with
+    `connected: False` when setup_deck cannot reach the hardware.
 Every successful result also carries `simulated`: True means a chatterbox stub
 with no instrument attached; never read a `simulated: True` value as a real
 measurement.
@@ -853,17 +854,31 @@ async def run_pcr_enrichment_round1(
     PLR_MCP_BACKEND=star, and requires confirm=True (human-gated: it homes the
     arm and moves liquid). mode: 'deck' assigns the deck only; 'pcr1-mm' runs the
     external run card's transfer. return_tips True is observation only; False
-    discards (production). Set PLR_MCP_STARLAB_DIR to the folder that holds
-    your validated script."""
+    discards (production). On star the server first closes its own link to the
+    STAR (no motion), because the script opens its own; set up the deck again
+    afterwards. Set PLR_MCP_STARLAB_DIR to the folder that holds your validated
+    script."""
     arguments = dict(
         backend=backend, mode=mode, return_tips=return_tips, tip_col=tip_col, confirm=confirm
     )
 
     async def run(_aid: Optional[str]) -> dict:
         check_backend(backend)
-        return await _run_pcr_enrichment_round1(
+        closed_link = False
+        if backend == "star" and confirm and LAB.lh is not None:
+            # The script opens its own connection to the STAR. Close the server's
+            # first (no motion), so 2 drivers never share the USB link.
+            await LAB._teardown()
+            closed_link = True
+        result = await _run_pcr_enrichment_round1(
             backend=backend, mode=mode, return_tips=return_tips, tip_col=tip_col, confirm=confirm
         )
+        if closed_link:
+            result.setdefault("notes", []).append(
+                "closed this server's own link to the STAR first, so only 1 driver held the "
+                "USB; call plr_setup_deck again before the other liquid-handling tools."
+            )
+        return result
 
     return cast(
         schemas.PcrEnrichmentRound1Result,

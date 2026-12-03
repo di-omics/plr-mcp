@@ -160,6 +160,38 @@ def test_setup_deck_refuses_a_backend_the_server_was_not_started_with():
         server.check_backend("star")  # the same check guards the PCR tool's backend
 
 
+def test_a_pcr_run_on_star_closes_the_servers_own_link_first(monkeypatch):
+    from plr_mcp import server
+
+    events = []
+
+    class OpenLink:
+        async def stop(self):
+            events.append("server link closed")
+
+    async def script_run(**kwargs):
+        events.append(f"script connects, server link open: {server.LAB.lh is not None}")
+        return {"ok": True, "backend": "star", "simulated": False, "executed": ["assign_deck"]}
+
+    lab = Lab(backend="chatterbox")
+    monkeypatch.setattr(server, "LAB", lab)
+    monkeypatch.setattr(server, "SERVER_BACKEND", "star")
+    monkeypatch.setattr(server, "_run_pcr_enrichment_round1", script_run)
+    pcr = "plr_run_pcr_enrichment_round1"
+
+    # The script opens its own STAR connection, so the server's link closes first.
+    lab.lh = OpenLink()
+    res = run(server.mcp.call_tool(pcr, {"backend": "star", "confirm": True}))[1]
+    assert events == ["server link closed", "script connects, server link open: False"]
+    assert "call plr_setup_deck again" in res["notes"][-1]
+
+    # Without confirm=true the script refuses before it connects: the link stays.
+    events.clear()
+    lab.lh = OpenLink()
+    run(server.mcp.call_tool(pcr, {"backend": "star"}))
+    assert events == ["script connects, server link open: True"]
+
+
 def test_tool_calls_record_nothing_without_a_run_dir():
     from plr_mcp import server
 

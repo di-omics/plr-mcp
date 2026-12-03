@@ -46,10 +46,10 @@ uv run plr-mcp-second-plate   # the second-plate call on 2 simulated plates
 ```
 
 In `plr-mcp-slice`, an MCP client starts `plr-mcp` over stdio, sets up the
-deck and sends 1 transfer with an `action_id`. In the second case the server
-exits after the transfer runs and before it replies. A fresh server on the
-same run directory finds an intent line with no outcome line, holds the run
-for a person, and refuses to send the move again:
+deck and sends 1 transfer with an `action_id`, in 2 cases. In the second, the
+server exits after the transfer runs and before it replies. A fresh server on
+the same run directory finds an intent line with no outcome line, holds the
+run for a person, and refuses to send the move again:
 
 ```
 step 3 plr_transfer A1:H1 -> A12:H12, 50 uL per well, action_id as planned
@@ -122,18 +122,18 @@ restarts the `plr` server (reconnect it from `/mcp`, or start a new session);
 the server then starts a new, empty `runs/agent/`, which knows none of the old
 action IDs.
 
-To register it yourself instead, set `PLR_MCP_RUN_DIR`, or `action_id` is not
-checked:
+To register it yourself instead, pin the backend and set `PLR_MCP_RUN_DIR`
+(without it, `action_id` is not checked):
 
 ```bash
-claude mcp add --transport stdio plr --env PLR_MCP_RUN_DIR="$HOME/plr-runs/agent" -- plr-mcp
+claude mcp add --transport stdio plr --env PLR_MCP_BACKEND=chatterbox PLR_MCP_RUN_DIR="$HOME/plr-runs/agent" -- plr-mcp
 ```
 
 Or, with no clone, straight from the repository with
 [uv](https://docs.astral.sh/uv/):
 
 ```bash
-claude mcp add --transport stdio plr --env PLR_MCP_RUN_DIR="$HOME/plr-runs/agent" -- uvx --from git+https://github.com/di-omics/plr-mcp plr-mcp
+claude mcp add --transport stdio plr --env PLR_MCP_BACKEND=chatterbox PLR_MCP_RUN_DIR="$HOME/plr-runs/agent" -- uvx --from git+https://github.com/di-omics/plr-mcp plr-mcp
 ```
 
 The first command needs `plr-mcp` on PATH (`pip install -e .`); otherwise use
@@ -170,7 +170,7 @@ server is loaded next to others.
 
 | Tool            | What it does |
 |-----------------|--------------|
-| `plr_connect_check` | Pre-flight for a real STAR: open the link, ask the firmware whether it is initialized and which channels hold tips, report the PyLabRobot version, close. Built to make no motion; not yet run on an instrument. See the [hardware bring-up guide](docs/hardware-bringup.md). |
+| `plr_connect_check` | Pre-flight for a real STAR: open the link, ask the firmware whether it is initialized and which channels hold tips, report the PyLabRobot version, close. Built to make no motion; not yet run on an instrument. On `star` it first closes the server's own link, which drops the deck and the homed state: call it before `plr_setup_deck`, not between moves. See the [hardware bring-up guide](docs/hardware-bringup.md). |
 | `plr_setup_deck`    | Build the liquid handler for the server's backend and, on `chatterbox` and `star`, place a tip rack and a 96-well plate. Call this first. `home=true` homes a real STAR (motion; the deck must be clear). |
 | `plr_deck_state`    | List the resources on the deck and the run mode. |
 | `plr_pick_up_tips`  | Pick up tips from the tip rack for a well range (for example `A1:H1`). |
@@ -226,10 +226,11 @@ safely:
   of an opaque object (the package pins `mcp>=1.22,<2`).
 - **Errors.** Invalid arguments and unmet preconditions (unknown backend, bad
   well range, moving before `plr_setup_deck`/home) are raised as tool errors.
-  Expected operational states a correct call can still hit (hardware
-  unreachable from this host, missing vendor extra, a human-gated real run
-  awaiting `confirm=true`) come back as a normal result with `ok: false` and a
-  `notes` list to act on.
+  Expected operational states a correct call can still hit come back as a
+  normal result with a `notes` list to act on: `ok: false` for a missing vendor
+  extra, a human-gated real run awaiting `confirm=true` or a
+  `plr_connect_check` that cannot reach the instrument, and `ok: true` with
+  `connected: false` when `plr_setup_deck` cannot reach the hardware.
 - **Identity and rules.** The server introduces itself as `plr-mcp` with its
   own version, and sends the rules under [Connect a client](#connect-a-client)
   as its MCP `instructions`.
@@ -255,7 +256,8 @@ The same `action_id` with other arguments is refused unless its last attempt
 failed with `executed: no`. On hold, every state-changing call is refused,
 under any `action_id`, so the same move cannot be sent again under a new ID; a
 completed ID still replays, and the read-only tools still work. A hash chain
-that does not verify holds the run the same way. No tool clears a hold: after
+that does not verify also holds the run, and then even a completed ID is
+refused. No tool clears a hold: after
 a person checks the plate, they point `PLR_MCP_RUN_DIR` at a new folder (or
 move the old one aside) and restart the server. Without `PLR_MCP_RUN_DIR`,
 nothing is written and `action_id` is not checked.
@@ -275,8 +277,8 @@ same way: on an `ot2` server, `plr_setup_deck` accepts no `host` but the
 server's `PLR_MCP_OT2_HOST`. To change hardware, restart the server with a
 different `PLR_MCP_BACKEND` or `PLR_MCP_OT2_HOST`. An older variable,
 `PLR_MCP_SIMULATE=0` (or `false`, `no`, `off`), still selects `star`, but only
-when `PLR_MCP_BACKEND` is not set; `plr_connect_check` reports the backend in
-use.
+when `PLR_MCP_BACKEND` is not set. `plr_connect_check`, called before
+`plr_setup_deck`, reports the backend in use.
 
 | Backend      | PyLabRobot backend       | Deck        | Runs with no hardware |
 |--------------|--------------------------|-------------|-----------------------|
@@ -286,9 +288,11 @@ use.
 | `evo`        | `EVOBackend` (Tecan Freedom EVO) | EVO150  | no |
 
 Only `chatterbox` runs with no instrument. The other 3 construct the real
-PyLabRobot backend (correct API for 0.2.1) and attempt to connect; if no
-instrument is reachable, or a vendor extra such as `pylabrobot[opentrons]` is
-not installed, `plr_setup_deck` reports that in `notes` instead of crashing.
+PyLabRobot backend (correct API for 0.2.1). `star` connects without motion;
+`ot2` and `evo` connect only with `home=true`, which homes them. If no
+instrument is reachable, `plr_setup_deck` says so in `notes`, with
+`connected: false`; if a vendor extra such as `pylabrobot[opentrons]` is not
+installed, it returns `ok: false`. Neither crashes the server.
 The tip rack and plate load only on `chatterbox` and `star`. `ot2` and `evo`
 use vendor-specific labware that no tool loads yet, so their liquid-handling
 tools refuse until you add it in `plr_mcp/lab.py`.
@@ -459,7 +463,10 @@ instrument steps need `confirm=true` and both move the arm: `mode='deck'`
 moves no liquid, but connecting runs PyLabRobot's full STAR setup, which moves
 the channels and the iSWAP (homing them if they need it), and every run ends
 by parking the iSWAP. The transfer runs in the same call, so its tips and
-labware must already be in place.
+labware must already be in place. Because the script opens its own connection
+to the STAR, the server first closes its own link (no motion), so only 1
+driver holds the USB; call `plr_setup_deck` again before you use the other
+liquid-handling tools.
 
 ## Layout
 

@@ -318,7 +318,7 @@ class Lab:
                 "ok": False,
                 "backend": self.backend,
                 "simulated": False,
-                "notes": ["connect_check is implemented for the star backend only."],
+                "notes": ["plr_connect_check is implemented for the star backend only."],
             }
         # Release any link a prior setup_deck left open, so this probe never
         # becomes the second driver on the USB.
@@ -456,8 +456,8 @@ class Lab:
                     connected = False
                     notes.append(
                         f"{self.backend} built but not initialized. home=false does "
-                        f"not move it and does not connect; call setup_deck(home=true) "
-                        f"to initialize (this homes the instrument)."
+                        f"not move it and does not connect; call plr_setup_deck with "
+                        f"home=true to initialize (this homes the instrument)."
                     )
             else:
                 # home=true real backend: full setup. This HOMES the instrument.
@@ -500,8 +500,8 @@ class Lab:
             }
         else:
             notes.append(
-                f"{self.backend} uses vendor-specific labware; liquid handler tip and "
-                "plate auto-load was skipped. Load your own labware onto the deck."
+                f"{self.backend} uses vendor-specific labware that no tool loads yet, "
+                "so the liquid-handling tools refuse on this backend."
             )
 
         result = {

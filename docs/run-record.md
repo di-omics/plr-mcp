@@ -61,8 +61,9 @@ or failed with `executed` `maybe` or `yes`. On hold, every state-changing call
 is refused, whatever its `action_id`, so the same move cannot be sent again
 under a new ID; a completed `action_id` still replays, and the read-only tools
 (and the thermocycler and heater-shaker `status` actions) still work. The same
-happens when the hash chain does not verify: an edited record no longer proves
-that each action ran at most once, so the server fails closed. `plr_run_log`
+happens when the hash chain does not verify, and then even a completed
+`action_id` is refused: an edited record no longer proves that each action ran
+at most once, so the server fails closed. `plr_run_log`
 and `plr_action_status` report `hold` and `held_by`, and the refusal names the
 run directory. There is no tool to clear a hold yet. After a person checks the
 plate, they move the run directory aside (or point `PLR_MCP_RUN_DIR` at a new

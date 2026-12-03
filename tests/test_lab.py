@@ -177,6 +177,20 @@ def test_pcr_enrichment_round1_missing_script_is_reported():
         del os.environ["PLR_MCP_STARLAB_DIR"]
 
 
+def test_pcr_enrichment_round1_needs_the_script_folder(monkeypatch):
+    from plr_mcp.protocols import (
+        ScriptNotFound,
+        pcr_enrichment_round1_script_path,
+        run_pcr_enrichment_round1,
+    )
+
+    # No folder of anyone's is assumed: without the variable nothing is loaded.
+    monkeypatch.delenv("PLR_MCP_STARLAB_DIR", raising=False)
+    assert pcr_enrichment_round1_script_path() == ""
+    with pytest.raises(ScriptNotFound, match="PLR_MCP_STARLAB_DIR is not set"):
+        run(run_pcr_enrichment_round1(backend="chatterbox", mode="deck"))
+
+
 def test_pcr_enrichment_round1_requires_external_transfer_parameters(monkeypatch):
     from types import SimpleNamespace
 
@@ -190,8 +204,8 @@ def test_pcr_enrichment_round1_requires_external_transfer_parameters(monkeypatch
 
 
 def test_pcr_enrichment_round1_dry_run_when_script_present():
-    # Runs the real validated script under chatterbox if it is checked out here;
-    # skips in CI where plr-tested is absent.
+    # Runs the operator's script under chatterbox when PLR_MCP_STARLAB_DIR holds
+    # it; skips otherwise (as in CI).
     from plr_mcp.protocols import pcr_enrichment_round1_script_path, run_pcr_enrichment_round1
 
     if not os.path.exists(pcr_enrichment_round1_script_path()):

@@ -16,9 +16,6 @@ import importlib.util
 import os
 from typing import Any
 
-# Default location of the validated scripts; override with PLR_MCP_STARLAB_DIR.
-_DEFAULT_STARLAB_DIR = os.path.expanduser("~/Downloads/plr-tested/liquid-handler/starlab_live")
-
 PCR_ENRICHMENT_ROUND1_SCRIPT = "01_pcr_enrichment_round1_mastermix_col1.py"
 
 
@@ -27,15 +24,22 @@ class ScriptNotFound(FileNotFoundError):
 
 
 def starlab_dir() -> str:
-    return os.environ.get("PLR_MCP_STARLAB_DIR", _DEFAULT_STARLAB_DIR)
+    """The folder that holds the operator's scripts, or "" when it is not set."""
+    return os.environ.get("PLR_MCP_STARLAB_DIR", "").strip()
 
 
 def pcr_enrichment_round1_script_path() -> str:
-    return os.path.join(starlab_dir(), PCR_ENRICHMENT_ROUND1_SCRIPT)
+    folder = starlab_dir()
+    return os.path.join(folder, PCR_ENRICHMENT_ROUND1_SCRIPT) if folder else ""
 
 
 def _load_script(filename: str) -> Any:
-    path = os.path.join(starlab_dir(), filename)
+    folder = starlab_dir()
+    if not folder:
+        raise ScriptNotFound(
+            "PLR_MCP_STARLAB_DIR is not set. Set it to the folder that holds your validated script."
+        )
+    path = os.path.join(folder, filename)
     if not os.path.exists(path):
         raise ScriptNotFound(
             f"validated script not found at {path}. Set PLR_MCP_STARLAB_DIR to the "

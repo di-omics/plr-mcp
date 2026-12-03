@@ -20,8 +20,10 @@ before doing anything on a non-`chatterbox` backend.
 4. **Real protocol runs are human-gated.** `plr_run_pcr_enrichment_round1` on `star`
    refuses to run without `confirm=true`. Do not set `confirm=true` yourself --
    ask the operator to, with a person watching the deck.
-5. **1 driver on the USB at a time.** The server tears down a link before
-   opening another. Don't spawn a second process against the same instrument.
+5. **1 driver on the USB at a time.** The server closes its own link before
+   opening another, and before `plr_run_pcr_enrichment_round1` on `star`, whose
+   script opens its own (call `plr_setup_deck` again after it). Don't spawn a
+   second process against the same instrument.
 6. Tool annotations encode this: `readOnlyHint` tools are safe probes;
    `destructiveHint` tools can move hardware. Respect them.
 7. **The backend is fixed when the server starts.** `plr_setup_deck` (and the
@@ -46,7 +48,8 @@ before doing anything on a non-`chatterbox` backend.
    and ask a person to check the plate. Never send the same
    move under a new `action_id` to get around the refusal. A broken hash
    chain (`plr_run_log` `chain_ok: false`, which includes a last line that is
-   not JSON) holds the run the same way. No tool clears a hold. After the
+   not JSON) holds the run too, and then even a completed `action_id` is
+   refused. No tool clears a hold. After the
    check, a person moves the run directory aside (with `.mcp.json`,
    `runs/agent/`) or points `PLR_MCP_RUN_DIR` at a new folder, then restarts
    the server (reconnect it from `/mcp`, or start a new session); you cannot
@@ -115,7 +118,9 @@ it after a hold). Requires
 
 Probes -- read-only, safe to repeat:
 
-- `plr_connect_check` -- zero-motion pre-flight against a real instrument.
+- `plr_connect_check` -- zero-motion pre-flight against a real instrument. On
+  `star` it closes the server's link and forgets the deck: call it before
+  `plr_setup_deck`, never between moves.
 - `plr_deck_state` -- what's on the deck.
 - `plr_read_plate` -- absorbance / fluorescence / luminescence.
 - `plr_run_log` -- the run record lines (or the last N), whether the hash
@@ -208,9 +213,11 @@ sets, never you (safety rule 4). See `docs/hardware-bringup.md`.
 ## Conventions
 
 - **Error model:** raise for invalid arguments / unmet preconditions (unknown
-  backend, bad well range, moving before setup/home). Return `ok:false` + a
-  `notes` list for expected operational states (hardware unreachable, missing
-  vendor extra, human-gated run). Don't mix the 2.
+  backend, bad well range, moving before setup/home). Return a `notes` list for
+  expected operational states: `ok:false` for a missing vendor extra, a
+  human-gated run or a `plr_connect_check` that cannot reach the instrument;
+  `ok:true` with `connected:false` when `plr_setup_deck` cannot reach the
+  hardware. Don't mix the 2.
 - **Every instrument result includes `simulated`.** New instrument tools must
   too.
 - **Tools are `plr_`-prefixed**, added via `@mcp.tool(name="plr_...",
